@@ -3,6 +3,7 @@ use std::{
     ffi::CString,
     sync::{Once, OnceLock},
 };
+use thiserror::Error;
 
 type GetRelativeMouseStateFunction = unsafe extern "C" fn(*mut c_int, *mut c_int) -> u32;
 static ORIGINAL_GET_RELATIVE_MOUSE_STATE: OnceLock<GetRelativeMouseStateFunction> = OnceLock::new();
@@ -13,13 +14,29 @@ static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
 // type = int (int, int, const char *, int, int, int)
 type DrawStringReverseClientFunction =
     unsafe extern "C" fn(c_int, c_int, *const c_char, c_int, c_int, c_int) -> c_int;
-static DRAW_STRING_REVERSE_CLIENT: OnceLock<DrawStringReverseClientFunction> =
-    OnceLock::new();
+static DRAW_STRING_REVERSE_CLIENT: OnceLock<DrawStringReverseClientFunction> = OnceLock::new();
 
 static PRINT_ONCE_REDRAW: Once = Once::new();
 
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET: usize = 0x0020a160;
+
+struct BaseAddresses {
+    hw: usize,
+    client: usize,
+}
+
+#[derive(Debug, Error)]
+enum BaseAddressError {
+    #[error(transparent)]
+    ReadMaps(#[from] std::io::Error),
+    #[error(transparent)]
+    ConverStringToUsize(#[from] std::num::ParseIntError),
+    #[error("spliting at - didn't return nothing")]
+    SplitNone,
+    #[error("failed to get base address: {name}")]
+    AddressNotFound { name: String },
+}
 
 fn log(msg: &str) {
     let msg = msg.to_string().into_bytes();
@@ -86,11 +103,15 @@ fn install_hud_redraw_init_hook() -> bool {
         return true;
     }
 
-    let Some(hw_address) = find_hw_base() else {
-        return false;
+    let addresses = match find_base_addresses() {
+        Ok(result) => result,
+        Err(err) => {
+            eprintln!("{err}");
+            return false;
+        }
     };
 
-    let slot = (hw_address + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
+    let slot = (addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
     let original_address = unsafe { std::ptr::read(slot) };
     if original_address == 0 {
         return false;
@@ -108,23 +129,24 @@ fn install_hud_redraw_init_hook() -> bool {
     true
 }
 
-fn get_draw_string_reverse_client_function() -> Result<DrawStringReverseClientFunction, bool> {
+fn get_draw_string_reverse_client_function()
+-> Result<DrawStringReverseClientFunction, BaseAddressError> {
     if let Some(function) = DRAW_STRING_REVERSE_CLIENT.get() {
         return Ok(function.to_owned());
     };
 
-    let Some(hw_address) = find_hw_base() else {
-        return Err(false);
-    };
+    let addresses = find_base_addresses();
 
-    let slot = hw_address + DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET;
+    let slot = addresses?.hw + DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET;
 
     let function = unsafe { std::mem::transmute::<usize, DrawStringReverseClientFunction>(slot) };
     return Ok(function);
 }
 
-fn find_hw_base() -> Option<usize> {
-    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+fn find_base_addresses() -> Result<BaseAddresses, BaseAddressError> {
+    let maps = std::fs::read_to_string("/proc/self/maps").map_err(BaseAddressError::ReadMaps)?;
+    let mut hw_address: Option<usize> = None;
+    let mut client_address: Option<usize> = None;
 
     for line in maps.lines() {
         let mut fields = line.split_whitespace();
@@ -143,12 +165,41 @@ fn find_hw_base() -> Option<usize> {
         let path = fields.next().unwrap_or("");
 
         if file_offset == "00000000" && path.ends_with("/hw.so") {
-            let start = range.split_once('-')?.0;
-            return usize::from_str_radix(start, 16).ok();
+            let start = range.split_once('-').ok_or(BaseAddressError::SplitNone)?.0;
+            hw_address = Some(
+                usize::from_str_radix(start, 16).map_err(BaseAddressError::ConverStringToUsize)?,
+            );
+        }
+        if file_offset == "00000000" && path.ends_with("/client.so") {
+            let start = range.split_once('-').ok_or(BaseAddressError::SplitNone)?.0;
+            client_address = Some(
+                usize::from_str_radix(start, 16).map_err(BaseAddressError::ConverStringToUsize)?,
+            );
         }
     }
 
-    None
+    let hw_address = match hw_address {
+        Some(result) => result,
+        None => {
+            return Err(BaseAddressError::AddressNotFound {
+                name: String::from("hw_address"),
+            });
+        }
+    };
+
+    let client_address = match client_address {
+        Some(result) => result,
+        None => {
+            return Err(BaseAddressError::AddressNotFound {
+                name: String::from("client_address"),
+            });
+        }
+    };
+
+    return Ok(BaseAddresses {
+        hw: hw_address,
+        client: client_address,
+    });
 }
 
 #[unsafe(no_mangle)]
