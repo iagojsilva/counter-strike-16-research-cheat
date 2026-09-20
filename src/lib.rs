@@ -174,6 +174,9 @@ fn get_draw_string_reverse_client_function()
     let slot = addresses?.hw + DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET;
 
     let function = unsafe { std::mem::transmute::<usize, DrawStringReverseClientFunction>(slot) };
+
+    let _ = DRAW_STRING_REVERSE_CLIENT.set(function);
+
     return Ok(function);
 }
 
