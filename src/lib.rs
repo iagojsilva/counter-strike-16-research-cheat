@@ -7,9 +7,6 @@ use std::{
 type GetRelativeMouseStateFunction = unsafe extern "C" fn(*mut c_int, *mut c_int) -> u32;
 static ORIGINAL_GET_RELATIVE_MOUSE_STATE: OnceLock<GetRelativeMouseStateFunction> = OnceLock::new();
 
-type HudVidInitFunction = unsafe extern "C" fn() -> c_int;
-static ORIGINAL_HUD_VID_INIT: OnceLock<HudVidInitFunction> = OnceLock::new();
-
 type HudRedrawFunction = unsafe extern "C" fn(f32, c_int) -> c_int;
 static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
 
@@ -19,10 +16,8 @@ type DrawStringReverseClientFunction =
 static DRAW_STRING_REVERSE_CLIENT: OnceLock<DrawStringReverseClientFunction> =
     OnceLock::new();
 
-static PRINT_ONCE: Once = Once::new();
 static PRINT_ONCE_REDRAW: Once = Once::new();
 
-const HUD_VID_INIT_SLOT_OFFSET: usize = 0x00f20028;
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET: usize = 0x0020a160;
 
@@ -34,19 +29,6 @@ fn log(msg: &str) {
             libc::STDERR_FILENO,
             msg.as_ptr().cast::<c_void>(),
             msg.len(),
-        );
-    }
-}
-
-fn hello_cs(caller: &str) {
-    let raw_message = format!("Hello counter-striker 1.6 from {caller} \n");
-    let message: &[u8] = &raw_message.into_bytes();
-
-    unsafe {
-        libc::write(
-            libc::STDERR_FILENO,
-            message.as_ptr().cast::<c_void>(),
-            message.len(),
         );
     }
 }
@@ -94,12 +76,7 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
         return 0;
     };
 
-    let _ = install_hud_vid_init_hook();
     let _ = install_hud_redraw_init_hook();
-
-    PRINT_ONCE.call_once(|| {
-        hello_cs("SDL_GetRelativeMouseState");
-    });
 
     unsafe { original_function(x, y) }
 }
@@ -128,36 +105,6 @@ fn install_hud_redraw_init_hook() -> bool {
     unsafe {
         std::ptr::write(slot, HookedHud_Redraw as *const () as usize);
     }
-    true
-}
-
-fn install_hud_vid_init_hook() -> bool {
-    if ORIGINAL_HUD_VID_INIT.get().is_some() {
-        return true;
-    }
-
-    let Some(hw_base) = find_hw_base() else {
-        return false;
-    };
-
-    let slot = (hw_base + HUD_VID_INIT_SLOT_OFFSET) as *mut usize;
-
-    let original_address = unsafe { std::ptr::read(slot) };
-
-    if original_address == 0 {
-        return false;
-    }
-
-    let original = unsafe { std::mem::transmute::<usize, HudVidInitFunction>(original_address) };
-
-    if ORIGINAL_HUD_VID_INIT.set(original).is_err() {
-        return true;
-    }
-
-    unsafe {
-        std::ptr::write(slot, HookedHUD_VidInit as *const () as usize);
-    }
-
     true
 }
 
@@ -231,19 +178,6 @@ pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_i
             draw_string_reverse_client(x, y, text.as_ptr(), r, g, b);
         }
     }
-
-    result
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn HookedHUD_VidInit() -> c_int {
-    let Some(original) = ORIGINAL_HUD_VID_INIT.get().copied() else {
-        return 0;
-    };
-
-    let result = unsafe { original() };
-
-    hello_cs("HookedHud_VidInit");
 
     result
 }
