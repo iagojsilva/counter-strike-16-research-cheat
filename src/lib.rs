@@ -20,6 +20,40 @@ static PRINT_ONCE_REDRAW: Once = Once::new();
 
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET: usize = 0x0020a160;
+const WEAPON_ID_OFFSET: usize = 0x22A4F0;
+const WEAPON_NAMES: [&str; 31] = [
+    "None",
+    "P228",
+    "Shield",
+    "Scout",
+    "HE Grenade",
+    "XM1014",
+    "C4",
+    "MAC-10",
+    "AUG",
+    "Smoke Grenade",
+    "Dual Elites",
+    "Five-Seven",
+    "UMP45",
+    "SG550",
+    "Galil",
+    "Famas",
+    "USP",
+    "Glock 18",
+    "AWP",
+    "MP5 Navy",
+    "M249",
+    "M3",
+    "M4A1",
+    "TMP",
+    "G3SG1",
+    "Flashbang",
+    "Desert Eagle",
+    "SG552",
+    "AK-47",
+    "Knife",
+    "P90",
+];
 
 struct BaseAddresses {
     hw: usize,
@@ -202,6 +236,25 @@ fn find_base_addresses() -> Result<BaseAddresses, BaseAddressError> {
     });
 }
 
+fn get_weapon_name() -> Result<CString, String> {
+    let addresses = find_base_addresses().map_err(|err| err.to_string())?;
+    let weapon_id_address = (addresses.client + WEAPON_ID_OFFSET) as *mut usize;
+
+    let weapon_id = unsafe {
+        std::ptr::read(weapon_id_address)
+    };
+
+
+    let weapon_name = WEAPON_NAMES.get(weapon_id);
+
+    let weapon_name = match weapon_name {
+        Some(name) => (*name).to_owned(),
+        None => format!("Unknown weapon ({weapon_id})"),
+    };
+
+    CString::new(weapon_name).map_err(|err| err.to_string())
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_int {
     let Some(original) = ORIGINAL_HUD_REDRAW.get().copied() else {
@@ -220,12 +273,18 @@ pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_i
         let draw_string_reverse_client = draw_string_reverse_client.unwrap();
         // x=776, y=338, str=0xffbfb170 "40", r=255, g=160, b=0)
         let x = 776;
-        let y = 338 + 50;
+        let y = 100;
         let r = 255;
         let g = 160;
         let b = 0;
         unsafe {
-            let text = CString::new("AK-47").unwrap();
+            let text = match get_weapon_name() {
+                Ok(result) => result,
+                Err(err) => {
+                    log(&err.to_string());
+                    return 0
+                }
+            };
             draw_string_reverse_client(x, y, text.as_ptr(), r, g, b);
         }
     }
