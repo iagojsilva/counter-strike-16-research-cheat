@@ -15,6 +15,7 @@ static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
 type DrawStringReverseClientFunction =
     unsafe extern "C" fn(c_int, c_int, *const c_char, c_int, c_int, c_int) -> c_int;
 static DRAW_STRING_REVERSE_CLIENT: OnceLock<DrawStringReverseClientFunction> = OnceLock::new();
+static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
 
 static PRINT_ONCE_REDRAW: Once = Once::new();
 
@@ -54,7 +55,7 @@ const WEAPON_NAMES: [&str; 31] = [
     "Knife",
     "P90",
 ];
-
+#[derive(Copy, Clone)]
 struct BaseAddresses {
     hw: usize,
     client: usize,
@@ -181,6 +182,10 @@ fn get_draw_string_reverse_client_function()
 }
 
 fn find_base_addresses() -> Result<BaseAddresses, BaseAddressError> {
+    let _ = match BASE_ADDRESSES.get().copied() {
+        Some(base_addresses) => return Ok(base_addresses),
+        None => {}
+    };
     let maps = std::fs::read_to_string("/proc/self/maps").map_err(BaseAddressError::ReadMaps)?;
     let mut hw_address: Option<usize> = None;
     let mut client_address: Option<usize> = None;
@@ -233,22 +238,23 @@ fn find_base_addresses() -> Result<BaseAddresses, BaseAddressError> {
         }
     };
 
-    return Ok(BaseAddresses {
+    let base_addresses = BaseAddresses {
         hw: hw_address,
         client: client_address,
-    });
+    };
+
+    let _ = BASE_ADDRESSES.set(base_addresses);
+
+    return Ok(base_addresses);
 }
 
 fn get_weapon_name() -> Result<CString, String> {
     let addresses = find_base_addresses().map_err(|err| err.to_string())?;
-    let weapon_id_address = (addresses.client + WEAPON_ID_OFFSET) as *mut usize;
+    let weapon_id_address = addresses.client + WEAPON_ID_OFFSET;
 
-    let weapon_id = unsafe {
-        std::ptr::read(weapon_id_address)
-    };
+    let weapon_id = unsafe { std::ptr::read(weapon_id_address as *const c_int) };
 
-
-    let weapon_name = WEAPON_NAMES.get(weapon_id);
+    let weapon_name = usize::try_from(weapon_id).ok().and_then(|id| WEAPON_NAMES.get(id));
 
     let weapon_name = match weapon_name {
         Some(name) => (*name).to_owned(),
@@ -284,8 +290,8 @@ pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_i
             let text = match get_weapon_name() {
                 Ok(result) => result,
                 Err(err) => {
-                    log(&err.to_string());
-                    return 0
+                    log(&err);
+                    return result;
                 }
             };
             draw_string_reverse_client(x, y, text.as_ptr(), r, g, b);
