@@ -16,16 +16,15 @@ static PRINT_ONCE_REDRAW: Once = Once::new();
 const HUD_VID_INIT_SLOT_OFFSET:   usize = 0x00f20028;
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c; 
 
-#[unsafe(no_mangle)]
-pub extern "C" fn HelloCS(caller: &str) {
-    let RAW_MESSAGE = format!("Hello counter-striker 1.6 from {caller} \n");
-    let MESSAGE: &[u8] = &RAW_MESSAGE.into_bytes();
+fn hello_cs(caller: &str) {
+    let raw_message = format!("Hello counter-striker 1.6 from {caller} \n");
+    let message: &[u8] = &raw_message.into_bytes();
 
     unsafe {
         libc::write(
             libc::STDERR_FILENO,
-            MESSAGE.as_ptr().cast::<c_void>(),
-            MESSAGE.len(),
+            message.as_ptr().cast::<c_void>(),
+            message.len(),
         );
     }
 }
@@ -77,7 +76,7 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     let _ = install_hud_redraw_init_hook();
 
     PRINT_ONCE.call_once(|| {
-        HelloCS("SDL_GetRelativeMouseState");
+        hello_cs("SDL_GetRelativeMouseState");
     });
 
     unsafe { original_function(x, y) }
@@ -179,7 +178,7 @@ pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_i
     let result = unsafe { original(time, intermission) };
 
     PRINT_ONCE_REDRAW.call_once(|| {
-        HelloCS("HookedHud_Redraw");
+        hello_cs("HookedHud_Redraw");
     });
     result
 }
@@ -192,7 +191,7 @@ pub unsafe extern "C" fn HookedHUD_VidInit() -> c_int {
 
     let result = unsafe { original() };
 
-    HelloCS("HookedHud_VidInit");
+    hello_cs("HookedHud_VidInit");
 
     result
 }
