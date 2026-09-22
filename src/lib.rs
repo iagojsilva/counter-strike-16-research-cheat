@@ -36,9 +36,9 @@ struct EnemyPos {
 }
 
 const ENEMY_OFFSET_POS: EnemyPosOffset = EnemyPosOffset {
-    x: 0x35a680,
-    y: 0x35a684,
-    z: 0x35a688,
+    x: 0x36e3f0,
+    y: 0x36e3f4,
+    z: 0x36e3f8,
 };
 
 const DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET: usize = 0x0020a160;
