@@ -1,7 +1,8 @@
 use libc::{c_char, c_int, c_void};
 use std::{
     ffi::CString,
-    sync::{Once, OnceLock},
+    sync::{Mutex, Once, OnceLock},
+    time::{Duration, Instant},
 };
 use thiserror::Error;
 
@@ -19,7 +20,27 @@ static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
 
 static PRINT_ONCE_REDRAW: Once = Once::new();
 
+static LAST_COORDINATE_PRINT: OnceLock<Mutex<Instant>> = OnceLock::new();
+
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
+
+struct EnemyPosOffset {
+    x: usize,
+    y: usize,
+    z: usize,
+}
+struct EnemyPos {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+const ENEMY_OFFSET_POS: EnemyPosOffset = EnemyPosOffset {
+    x: 0x35a680,
+    y: 0x35a684,
+    z: 0x35a688,
+};
+
 const DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET: usize = 0x0020a160;
 const WEAPON_ID_OFFSET: usize = 0x22A4F0;
 const WEAPON_NAMES: [&str; 31] = [
@@ -164,6 +185,20 @@ fn install_hud_redraw_init_hook() -> bool {
     true
 }
 
+fn get_enemy_pos() -> Result<EnemyPos, BaseAddressError> {
+    let addresses = find_base_addresses()?;
+
+    let slot_x = (addresses.hw + ENEMY_OFFSET_POS.x) as *const f32;
+    let slot_y = (addresses.hw + ENEMY_OFFSET_POS.y) as *const f32;
+    let slot_z = (addresses.hw + ENEMY_OFFSET_POS.z) as *const f32;
+
+    let x = unsafe { std::ptr::read_volatile(slot_x) };
+    let y = unsafe { std::ptr::read_volatile(slot_y) };
+    let z = unsafe { std::ptr::read_volatile(slot_z) };
+
+    Ok(EnemyPos { x, y, z })
+}
+
 fn get_draw_string_reverse_client_function()
 -> Result<DrawStringReverseClientFunction, BaseAddressError> {
     if let Some(function) = DRAW_STRING_REVERSE_CLIENT.get() {
@@ -254,7 +289,9 @@ fn get_weapon_name() -> Result<CString, String> {
 
     let weapon_id = unsafe { std::ptr::read(weapon_id_address as *const c_int) };
 
-    let weapon_name = usize::try_from(weapon_id).ok().and_then(|id| WEAPON_NAMES.get(id));
+    let weapon_name = usize::try_from(weapon_id)
+        .ok()
+        .and_then(|id| WEAPON_NAMES.get(id));
 
     let weapon_name = match weapon_name {
         Some(name) => (*name).to_owned(),
@@ -295,6 +332,24 @@ pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_i
                 }
             };
             draw_string_reverse_client(x, y, text.as_ptr(), r, g, b);
+        }
+    }
+
+    let last_print =
+        LAST_COORDINATE_PRINT.get_or_init(|| Mutex::new(Instant::now() - Duration::from_secs(2)));
+
+    if let Ok(mut last_print) = last_print.lock() {
+        if last_print.elapsed() >= Duration::from_secs(2) {
+            match get_enemy_pos() {
+                Ok(EnemyPos { x, y, z }) => {
+                    log(&format!("x: {x}, y: {y}, z: {z}\n"));
+                }
+                Err(err) => {
+                    log(&format!("{err}\n"));
+                }
+            }
+
+            *last_print = Instant::now();
         }
     }
 
