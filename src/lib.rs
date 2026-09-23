@@ -24,22 +24,8 @@ static LAST_COORDINATE_PRINT: OnceLock<Mutex<Instant>> = OnceLock::new();
 
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 
-struct EnemyPosOffset {
-    x: usize,
-    y: usize,
-    z: usize,
-}
-struct EnemyPos {
-    x: f32,
-    y: f32,
-    z: f32,
-}
-
-const ENEMY_OFFSET_POS: EnemyPosOffset = EnemyPosOffset {
-    x: 0x36e3f0,
-    y: 0x36e3f4,
-    z: 0x36e3f8,
-};
+const PREDICTED_PLAYERS_OFFSET: usize = 0x36e3e0;
+const PREDICTED_PLAYER_SIZE: usize = 0x28;
 
 const DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET: usize = 0x0020a160;
 const WEAPON_ID_OFFSET: usize = 0x22A4F0;
@@ -185,18 +171,28 @@ fn install_hud_redraw_init_hook() -> bool {
     true
 }
 
-fn get_enemy_pos() -> Result<EnemyPos, BaseAddressError> {
-    let addresses = find_base_addresses()?;
+fn print_players_position() {
+    let addresses = match find_base_addresses() {
+        Ok(base_addresses) => base_addresses,
+        Err(err) => {
+            log(&err.to_string());
+            return;
+        }
+    };
 
-    let slot_x = (addresses.hw + ENEMY_OFFSET_POS.x) as *const f32;
-    let slot_y = (addresses.hw + ENEMY_OFFSET_POS.y) as *const f32;
-    let slot_z = (addresses.hw + ENEMY_OFFSET_POS.z) as *const f32;
+    for index in 0..32 {
+        let entry = addresses.hw + PREDICTED_PLAYERS_OFFSET + (index * PREDICTED_PLAYER_SIZE);
+        let active = unsafe { std::ptr::read_volatile((entry + 0xc) as *const c_int) };
 
-    let x = unsafe { std::ptr::read_volatile(slot_x) };
-    let y = unsafe { std::ptr::read_volatile(slot_y) };
-    let z = unsafe { std::ptr::read_volatile(slot_z) };
+        if active == 0 {
+            continue;
+        }
 
-    Ok(EnemyPos { x, y, z })
+        let x = unsafe { std::ptr::read_volatile((entry + 0x10) as *const f32) };
+        let y = unsafe { std::ptr::read_volatile((entry + 0x14) as *const f32) };
+        let z = unsafe { std::ptr::read_volatile((entry + 0x18) as *const f32) };
+        log(&format!("player[{index}]: x={x}, y={y}, z={z}\n"));
+    }
 }
 
 fn get_draw_string_reverse_client_function()
@@ -340,15 +336,7 @@ pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_i
 
     if let Ok(mut last_print) = last_print.lock() {
         if last_print.elapsed() >= Duration::from_secs(2) {
-            match get_enemy_pos() {
-                Ok(EnemyPos { x, y, z }) => {
-                    log(&format!("x: {x}, y: {y}, z: {z}\n"));
-                }
-                Err(err) => {
-                    log(&format!("{err}\n"));
-                }
-            }
-
+            print_players_position();
             *last_print = Instant::now();
         }
     }
