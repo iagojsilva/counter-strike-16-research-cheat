@@ -27,6 +27,10 @@ const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const PREDICTED_PLAYERS_OFFSET: usize = 0x36e3e0;
 const PREDICTED_PLAYER_SIZE: usize = 0x28;
 
+const SCREEN_TRANSFORM_FUNCTION_OFFSET: usize = 0x001dbfd0;
+type ScreenTransformFunction = unsafe extern "C" fn(*const f32, *mut f32) -> c_int;
+static SCREEN_TRANSFORM: OnceLock<ScreenTransformFunction> = OnceLock::new();
+
 const DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET: usize = 0x0020a160;
 const WEAPON_ID_OFFSET: usize = 0x22A4F0;
 const WEAPON_NAMES: [&str; 31] = [
@@ -136,6 +140,7 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     };
 
     let _ = install_hud_redraw_init_hook();
+    let _ = get_screen_transform_function();
 
     unsafe { original_function(x, y) }
 }
@@ -171,6 +176,25 @@ fn install_hud_redraw_init_hook() -> bool {
     true
 }
 
+fn get_screen_transform_function() {
+    if SCREEN_TRANSFORM.get().is_some() {
+        return;
+    }
+
+    let addresses = match find_base_addresses() {
+        Ok(base_addresses) => base_addresses,
+        Err(err) => {
+            log(&err.to_string());
+            return;
+        }
+    };
+
+    let fn_address = addresses.hw + SCREEN_TRANSFORM_FUNCTION_OFFSET;
+    let function = unsafe { std::mem::transmute::<usize, ScreenTransformFunction>(fn_address) };
+
+    let _ = SCREEN_TRANSFORM.set(function);
+}
+
 fn print_players_position() {
     let addresses = match find_base_addresses() {
         Ok(base_addresses) => base_addresses,
@@ -192,6 +216,23 @@ fn print_players_position() {
         let y = unsafe { std::ptr::read_volatile((entry + 0x14) as *const f32) };
         let z = unsafe { std::ptr::read_volatile((entry + 0x18) as *const f32) };
         log(&format!("player[{index}]: x={x}, y={y}, z={z}\n"));
+
+        let coords = [x, y, z + 72.0];
+        let mut screen = [0.0_f32; 2];
+
+        let screen_transform = match SCREEN_TRANSFORM.get() {
+            Some(function) => function,
+            None => return,
+        };
+
+        let is_behind = unsafe { screen_transform(coords.as_ptr(), screen.as_mut_ptr()) };
+
+        log(&format!("is_behind: {is_behind}\n"));
+
+        let pixel_x = (screen[0] + 1.0) * 0.5 * 800.0;
+        let pixel_y = (1.0 - screen[1]) * 0.5 * 600.0;
+
+        log(&format!("pixel_x: {pixel_x}, pixel_y: {pixel_y}\n"));
     }
 }
 
