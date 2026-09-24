@@ -1,7 +1,7 @@
 use libc::{c_char, c_int, c_void};
 use std::{
     ffi::CString,
-    sync::{Mutex, Once, OnceLock},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use thiserror::Error;
@@ -17,8 +17,6 @@ type DrawStringReverseClientFunction =
     unsafe extern "C" fn(c_int, c_int, *const c_char, c_int, c_int, c_int) -> c_int;
 static DRAW_STRING_REVERSE_CLIENT: OnceLock<DrawStringReverseClientFunction> = OnceLock::new();
 static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
-
-static PRINT_ONCE_REDRAW: Once = Once::new();
 
 static LAST_COORDINATE_PRINT: OnceLock<Mutex<Instant>> = OnceLock::new();
 
@@ -141,6 +139,7 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
 
     let _ = install_hud_redraw_init_hook();
     let _ = get_screen_transform_function();
+    let _ = get_draw_string_reverse_client_function();
 
     unsafe { original_function(x, y) }
 }
@@ -215,9 +214,9 @@ fn print_players_position() {
         let x = unsafe { std::ptr::read_volatile((entry + 0x10) as *const f32) };
         let y = unsafe { std::ptr::read_volatile((entry + 0x14) as *const f32) };
         let z = unsafe { std::ptr::read_volatile((entry + 0x18) as *const f32) };
-        log(&format!("player[{index}]: x={x}, y={y}, z={z}\n"));
+        // log(&format!("player[{index}]: x={x}, y={y}, z={z}\n"));
 
-        let coords = [x, y, z + 72.0];
+        let coords = [x, y, z + 35.0];
         let mut screen = [0.0_f32; 2];
 
         let screen_transform = match SCREEN_TRANSFORM.get() {
@@ -227,30 +226,45 @@ fn print_players_position() {
 
         let is_behind = unsafe { screen_transform(coords.as_ptr(), screen.as_mut_ptr()) };
 
-        log(&format!("is_behind: {is_behind}\n"));
+        // log(&format!("is_behind: {is_behind}\n"));
 
-        let pixel_x = (screen[0] + 1.0) * 0.5 * 800.0;
-        let pixel_y = (1.0 - screen[1]) * 0.5 * 600.0;
+        let pixel_x = ((screen[0] + 1.0) * 0.5 * 800.0) as c_int;
+        let pixel_y = ((1.0 - screen[1]) * 0.5 * 600.0) as c_int;
 
-        log(&format!("pixel_x: {pixel_x}, pixel_y: {pixel_y}\n"));
+        // log(&format!("pixel_x: {pixel_x}, pixel_y: {pixel_y}\n"));
+
+        let draw_string_reverse_client = match DRAW_STRING_REVERSE_CLIENT.get() {
+            Some(function) => function,
+            None => return
+        };
+        if is_behind == 0 {
+            unsafe {
+              draw_string_reverse_client(pixel_x, pixel_y, b"X\0".as_ptr().cast(), 255, 0, 0);  
+            }
+        }
     }
 }
 
-fn get_draw_string_reverse_client_function()
--> Result<DrawStringReverseClientFunction, BaseAddressError> {
-    if let Some(function) = DRAW_STRING_REVERSE_CLIENT.get() {
-        return Ok(function.to_owned());
+fn get_draw_string_reverse_client_function() {
+    if DRAW_STRING_REVERSE_CLIENT.get().is_some() {
+        return;
     };
 
-    let addresses = find_base_addresses();
+    let addresses = match find_base_addresses() {
+        Ok(base_addresses) => base_addresses,
+        Err(err) => {
+            log(&err.to_string());
+            return;
+        }
+    };
 
-    let slot = addresses?.hw + DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET;
+    let slot = addresses.hw + DRAW_STRING_REVERSE_CLIENT_SLOT_OFFSET;
 
     let function = unsafe { std::mem::transmute::<usize, DrawStringReverseClientFunction>(slot) };
 
     let _ = DRAW_STRING_REVERSE_CLIENT.set(function);
 
-    return Ok(function);
+    return;
 }
 
 fn find_base_addresses() -> Result<BaseAddresses, BaseAddressError> {
@@ -345,42 +359,38 @@ pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_i
     };
 
     let result = unsafe { original(time, intermission) };
+    let draw_string_reverse_client = match DRAW_STRING_REVERSE_CLIENT.get() {
+        Some(function) => function,
+        None => return result,
+    };
 
-    let draw_string_reverse_client = get_draw_string_reverse_client_function();
-
-    if draw_string_reverse_client.is_err() {
-        PRINT_ONCE_REDRAW.call_once(|| {
-            log("failed to get DrawStringReverseClient function");
-        });
-    } else {
-        let draw_string_reverse_client = draw_string_reverse_client.unwrap();
-        // x=776, y=338, str=0xffbfb170 "40", r=255, g=160, b=0)
-        let x = 776;
-        let y = 100;
-        let r = 255;
-        let g = 160;
-        let b = 0;
-        unsafe {
-            let text = match get_weapon_name() {
-                Ok(result) => result,
-                Err(err) => {
-                    log(&err);
-                    return result;
-                }
-            };
-            draw_string_reverse_client(x, y, text.as_ptr(), r, g, b);
-        }
+    // x=776, y=338, str=0xffbfb170 "40", r=255, g=160, b=0)
+    let x = 776;
+    let y = 100;
+    let r = 255;
+    let g = 160;
+    let b = 0;
+    unsafe {
+        let text = match get_weapon_name() {
+            Ok(result) => result,
+            Err(err) => {
+                log(&err);
+                return result;
+            }
+        };
+        draw_string_reverse_client(x, y, text.as_ptr(), r, g, b);
     }
+    print_players_position();
 
-    let last_print =
-        LAST_COORDINATE_PRINT.get_or_init(|| Mutex::new(Instant::now() - Duration::from_secs(2)));
+    // let last_print =
+    //     LAST_COORDINATE_PRINT.get_or_init(|| Mutex::new(Instant::now() - Duration::from_secs(2)));
 
-    if let Ok(mut last_print) = last_print.lock() {
-        if last_print.elapsed() >= Duration::from_secs(2) {
-            print_players_position();
-            *last_print = Instant::now();
-        }
-    }
+    // if let Ok(mut last_print) = last_print.lock() {
+    //     if last_print.elapsed() >= Duration::from_secs(2) {
+    //         // print_players_position();
+    //         *last_print = Instant::now();
+    //     }
+    // }
 
     result
 }
