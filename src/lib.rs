@@ -25,7 +25,13 @@ const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const PREDICTED_PLAYERS_OFFSET: usize = 0x36e3e0;
 const PREDICTED_PLAYER_SIZE: usize = 0x28;
 
-const SCREEN_TRANSFORM_FUNCTION_OFFSET: usize = 0x001dbfd0;
+// triangleapi_s:
+// int version                = +0x00
+// 11 function pointers      = +0x04 through +0x2c
+// WorldToScreen             = +0x30
+const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
+const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
+const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
 type ScreenTransformFunction = unsafe extern "C" fn(*const f32, *mut f32) -> c_int;
 static SCREEN_TRANSFORM: OnceLock<ScreenTransformFunction> = OnceLock::new();
 
@@ -188,8 +194,23 @@ fn get_screen_transform_function() {
         }
     };
 
-    let fn_address = addresses.hw + SCREEN_TRANSFORM_FUNCTION_OFFSET;
-    let function = unsafe { std::mem::transmute::<usize, ScreenTransformFunction>(fn_address) };
+    let p_tri_api_address =
+        (addresses.hw + GENGFUNCS_STRUCT_OFFSET + P_TRI_API_STRUCT_OFFSET) as *const *const c_void;
+    let p_tri_api = unsafe { std::ptr::read(p_tri_api_address) };
+
+    let world_to_screen_address = (p_tri_api as usize + WORLD_TO_SCREEN_OFFSET) as *const *const c_void;
+    let function_address = unsafe {
+        std::ptr::read(world_to_screen_address)
+    };
+
+    if function_address.is_null() {
+        return
+    }
+
+    let function = unsafe {
+        std::mem::transmute::<*const c_void, ScreenTransformFunction>(function_address)
+            
+    };
 
     let _ = SCREEN_TRANSFORM.set(function);
 }
@@ -216,7 +237,7 @@ fn print_players_position() {
         let z = unsafe { std::ptr::read_volatile((entry + 0x18) as *const f32) };
         // log(&format!("player[{index}]: x={x}, y={y}, z={z}\n"));
 
-        let coords = [x, y, z + 35.0];
+        let coords = [x, y, z];
         let mut screen = [0.0_f32; 2];
 
         let screen_transform = match SCREEN_TRANSFORM.get() {
@@ -235,11 +256,11 @@ fn print_players_position() {
 
         let draw_string_reverse_client = match DRAW_STRING_REVERSE_CLIENT.get() {
             Some(function) => function,
-            None => return
+            None => return,
         };
         if is_behind == 0 {
             unsafe {
-              draw_string_reverse_client(pixel_x, pixel_y, b"X\0".as_ptr().cast(), 255, 0, 0);  
+                draw_string_reverse_client(pixel_x, pixel_y, b"X\0".as_ptr().cast(), 255, 0, 0);
             }
         }
     }
