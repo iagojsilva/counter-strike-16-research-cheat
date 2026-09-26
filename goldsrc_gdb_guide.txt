@@ -1,0 +1,644 @@
+GOLDSRC / CS 1.6 GDB QUICK GUIDE
+==================================
+
+This guide collects the GDB commands used during the CS 1.6 investigation.
+Examples assume the 32-bit Linux build whose executable is named hl_linux.
+
+Replace addresses and breakpoint numbers with the values from your current
+process. ASLR means absolute addresses normally change after each restart.
+
+
+1. START OR ATTACH
+==================
+
+Attach GDB to the newest hl_linux process:
+
+  sudo gdb -p "$(pgrep -n hl_linux)"
+
+Start the game directly under GDB:
+
+  gdb --args /path/to/hl_linux -game cstrike
+
+Resume execution:
+
+  continue
+
+Short form:
+
+  c
+
+Pause a running process from the GDB terminal:
+
+  Ctrl-C
+
+Detach without terminating the game:
+
+  detach
+
+Exit GDB:
+
+  quit
+
+
+2. BASIC GDB SETUP
+==================
+
+Use Intel assembly syntax:
+
+  set disassembly-flavor intel
+
+The spelling is "disassembly", not "dissamble" or "dissasembly".
+
+Disable pagination for long output:
+
+  set pagination off
+
+Enable pagination again:
+
+  set pagination on
+
+Prevent wide structures from being printed on one enormous line:
+
+  set print pretty on
+
+Do not truncate large arrays or structures:
+
+  set print elements 0
+
+
+3. LOADED MODULES AND MEMORY MAPS
+=================================
+
+Show the process mappings from inside GDB:
+
+  info proc mappings
+
+Find an address in the mapping list:
+
+  info proc mappings
+
+The corresponding shell command is:
+
+  cat /proc/$(pgrep -n hl_linux)/maps
+
+Show only important GoldSrc mappings from the shell:
+
+  grep -iE 'client|hw\.so|hl_linux|heap' \
+    /proc/$(pgrep -n hl_linux)/maps
+
+A module base is normally the beginning of its mapping whose file offset is
+zero. Example:
+
+  0xf2d12000 ... 0x00000000 ... /path/to/hw.so
+
+In that example, the load base of hw.so is 0xf2d12000.
+
+
+4. BREAKPOINTS
+==============
+
+Break at a function:
+
+  break HUD_VidInit
+
+  break HUD_Redraw
+
+  break ClientDLL_HudVidInit
+
+Short form:
+
+  b HUD_Redraw
+
+Break at an absolute address:
+
+  break *0xf2ec0a60
+
+List breakpoints and watchpoints:
+
+  info breakpoints
+
+Disable breakpoint 1:
+
+  disable 1
+
+Enable breakpoint 1:
+
+  enable 1
+
+Delete breakpoint 1:
+
+  delete 1
+
+Continue until the next breakpoint:
+
+  continue
+
+Execute one source line, entering called functions:
+
+  step
+
+Execute one source line without entering called functions:
+
+  next
+
+Execute one machine instruction:
+
+  stepi
+
+Execute one machine instruction without entering calls:
+
+  nexti
+
+Finish the current function and stop after it returns:
+
+  finish
+
+
+5. CALL STACK AND REGISTERS
+===========================
+
+Show the current call stack:
+
+  backtrace
+
+Short form:
+
+  bt
+
+Show all general registers:
+
+  info registers
+
+Show selected registers:
+
+  info registers eax ecx edx esi edi esp eip
+
+Print one register in hexadecimal:
+
+  p/x $esp
+
+On the 32-bit x86 build, the return address at function entry is usually at
+the address stored in ESP. Save and print it with:
+
+  set $return_address = *(unsigned int *)$esp
+
+  p/x $return_address
+
+This is specific to the current stack state and 32-bit calling convention.
+After the prologue changes ESP, the return address may no longer be at
+[$esp].
+
+
+6. DISASSEMBLY
+==============
+
+Disassemble a complete function:
+
+  disassemble ClientDLL_HudVidInit
+
+Include raw instruction bytes:
+
+  disassemble /r ClientDLL_HudVidInit
+
+Disassemble instructions beginning at an address:
+
+  x/20i 0xf2eaea51
+
+Inspect instructions around the saved return address:
+
+  x/20i $return_address-48
+
+Inspect ten instructions around the current instruction pointer:
+
+  x/10i $pc-20
+
+Inspect fifteen instructions at a known function address:
+
+  x/15i 0xea104000
+
+Common x command suffixes:
+
+  x/i      one instruction
+  x/10i    ten instructions
+  x/20i    twenty instructions
+  x/wx     one 32-bit word in hexadecimal
+  x/f      one float
+  x/3f     three consecutive floats
+
+
+7. READING MEMORY
+=================
+
+Read one 32-bit value in hexadecimal:
+
+  x/wx 0xf44e5028
+
+Example used to inspect a function-table slot:
+
+  x/wx 0xee37b028
+
+Read one float:
+
+  x/f 0xe8ae2680
+
+Read three consecutive floats:
+
+  x/3f 0x0ae44e10
+
+Read floats relative to a register:
+
+  x/3f $ecx+0x10
+
+  x/3f $esi+0x48
+
+Examine a C string:
+
+  x/s 0xffbfb170
+
+Read raw bytes:
+
+  x/16bx 0xf44e5028
+
+The format syntax is:
+
+  x/COUNT FORMAT ADDRESS
+
+Examples of FORMAT:
+
+  x    hexadecimal
+  d    signed decimal
+  u    unsigned decimal
+  f    floating point
+  c    character
+  s    string
+  i    machine instruction
+
+
+8. PRINTING SYMBOLS, TYPES, AND ADDRESSES
+=========================================
+
+Print an expression:
+
+  print expression
+
+Short form:
+
+  p expression
+
+Print in hexadecimal:
+
+  p/x expression
+
+Print a function's address:
+
+  p/x &HUD_VidInit
+
+  p/x &ClientDLL_HudVidInit
+
+Print a variable's address:
+
+  p/x &predicted_players
+
+Print a value through a structure member:
+
+  p/x gEngfuncs.pTriAPI->WorldToScreen
+
+Show the type of a function:
+
+  ptype HUD_VidInit
+
+Example result:
+
+  type = int (void)
+
+Show the type of a function pointer:
+
+  ptype gEngfuncs.pTriAPI->WorldToScreen
+
+Example result:
+
+  type = int (*)(float *, float *)
+
+Show a structure or array type:
+
+  ptype predicted_players
+
+  ptype gEngfuncs
+
+  ptype gEngfuncs.pTriAPI
+
+Print an object's size:
+
+  p sizeof(predicted_players)
+
+Search loaded debugging symbols for functions:
+
+  info functions WorldToScreen
+
+Search loaded debugging symbols for variables:
+
+  info variables TriAPI
+
+Find the symbol containing an address:
+
+  info symbol 0xea104000
+
+Example result:
+
+  tri_ScreenTransform in section .text of /path/to/hw.so
+
+
+9. MODULE-RELATIVE OFFSETS
+==========================
+
+Calculate an offset from the module base:
+
+  p/x 0xee37b028 - 0xed45b000
+
+Example result:
+
+  0xf20028
+
+The relationship is:
+
+  runtime_address = module_base + module_offset
+
+To reconstruct the address in a later process:
+
+  p/x NEW_MODULE_BASE + 0xf20028
+
+Absolute addresses generally change because of ASLR. A module-relative
+offset normally remains stable only while the exact binary build and its
+layout remain unchanged.
+
+
+10. VERIFYING A FUNCTION-TABLE SLOT
+===================================
+
+The HUD_VidInit investigation used this sequence:
+
+  break HUD_VidInit
+
+  continue
+
+After the breakpoint triggers:
+
+  p/x &HUD_VidInit
+
+Inspect the engine table slot:
+
+  x/wx HW_BASE+0x00f20028
+
+The value stored in the slot should equal the address printed for
+&HUD_VidInit.
+
+For HUD_Redraw, use the discovered slot:
+
+  p/x &HUD_Redraw
+
+  x/wx HW_BASE+0x00f2002c
+
+Again, compare the stored value with &HUD_Redraw.
+
+The gEngfuncs structure can be inspected directly:
+
+  set print pretty on
+
+  p gEngfuncs
+
+Because gEngfuncs is already a structure object, this is incorrect:
+
+  p *gEngfuncs
+
+It produces an operator* error. Dereference only when the expression is
+actually a pointer.
+
+
+11. TRIANGLE API AND WorldToScreen
+==================================
+
+Inspect the pTriAPI member type:
+
+  ptype gEngfuncs.pTriAPI
+
+Inspect the WorldToScreen function-pointer type:
+
+  ptype gEngfuncs.pTriAPI->WorldToScreen
+
+Print the function pointer:
+
+  p/x gEngfuncs.pTriAPI->WorldToScreen
+
+Resolve the address to a symbol:
+
+  info symbol 0xea104000
+
+Compare it with the internal ScreenTransform function:
+
+  p/x &ScreenTransform
+
+Resolve that address too:
+
+  info symbol 0xea0e1fd0
+
+Disassemble the public wrapper:
+
+  x/15i 0xea104000
+
+The observed wrapper began with a jump:
+
+  tri_ScreenTransform:
+      jmp ScreenTransform
+
+This showed that the API function pointer and internal function had different
+addresses but reached the same implementation.
+
+
+12. HARDWARE WATCHPOINTS
+========================
+
+Stop whenever a float is written:
+
+  watch *(float *)0xf1826680
+
+  watch *(float *)0x0ae44e10
+
+GDB prints the old and new values when the address changes.
+
+List watchpoints and obtain their numbers:
+
+  info breakpoints
+
+Delete watchpoint 2:
+
+  delete 2
+
+Only stop at watchpoint 2 when the new value is nonzero:
+
+  condition 2 *(float *)0xf1826680 != 0
+
+Remove the condition from breakpoint or watchpoint 2:
+
+  condition 2
+
+After a watchpoint triggers, useful commands are:
+
+  bt
+
+  info registers
+
+  x/10i $pc-20
+
+  x/3f $ecx+0x10
+
+  x/3f $esi+0x48
+
+Hardware watchpoints are limited in number. They also watch a fixed runtime
+address, which may become invalid or be reused after allocations, map
+changes, server reconnects, or process restarts.
+
+
+13. INVESTIGATING WHO WROTE A VALUE
+===================================
+
+Typical workflow:
+
+  watch *(float *)TARGET_ADDRESS
+
+  continue
+
+When it triggers:
+
+  bt
+
+  info registers
+
+  x/10i $pc-20
+
+Inspect likely source and destination memory using the registers shown by the
+instruction. For example:
+
+  x/3f $ecx+0x10
+
+  x/3f $esi+0x48
+
+During the position investigation, this exposed writes performed by
+SV_SetupMove and zeroing performed by Q_memset or Mem_ZeroMalloc. The
+backtrace revealed whether the candidate belonged to temporary server
+scratch data, packet entities, or persistent client-visible state.
+
+
+14. USEFUL SHELL COMPANIONS
+===========================
+
+List dynamic symbols imported or exported by a library:
+
+  objdump -T /path/to/client.so
+
+Show undefined dynamic symbols:
+
+  objdump -T /path/to/client.so | grep '\*UND\*'
+
+Find a particular imported symbol:
+
+  objdump -T /path/to/client.so | grep -i printf
+
+List symbols and demangle C++ names:
+
+  nm -C /path/to/hw.so
+
+Search symbols related to screen conversion:
+
+  nm -C /path/to/hw.so | grep -iE 'world.*screen|screen.*world'
+
+Find one exact symbol:
+
+  nm -C /path/to/hw.so | grep -w ScreenTransform
+
+Inspect exported dynamic symbols in the Rust hook:
+
+  nm -D libhello_cs.so
+
+Search selected exports:
+
+  nm -D libhello_cs.so | grep -E 'HelloCS|SDL_GetRelativeMouseState'
+
+Check where SDL is mapped:
+
+  grep -i sdl /proc/$(pgrep -n hl_linux)/maps
+
+
+15. SHORT INVESTIGATION CHECKLIST
+=================================
+
+1. Attach:
+
+     sudo gdb -p "$(pgrep -n hl_linux)"
+
+2. Select Intel syntax:
+
+     set disassembly-flavor intel
+
+3. Find the module base:
+
+     info proc mappings
+
+4. Break at the function:
+
+     break FUNCTION_NAME
+
+5. Resume:
+
+     continue
+
+6. At the breakpoint, inspect context:
+
+     bt
+     info registers
+     disassemble /r FUNCTION_NAME
+
+7. Print the runtime address:
+
+     p/x &FUNCTION_NAME
+
+8. Calculate its module-relative offset:
+
+     p/x FUNCTION_ADDRESS - MODULE_BASE
+
+9. Inspect relevant memory:
+
+     x/wx ADDRESS
+     x/3f ADDRESS
+
+10. If necessary, watch writes:
+
+      watch *(float *)ADDRESS
+      continue
+
+11. After a watchpoint triggers:
+
+      bt
+      x/10i $pc-20
+      info registers
+
+
+16. IMPORTANT REMINDERS
+=======================
+
+- Addresses beginning with 0x are hexadecimal.
+- Always include 0x when typing a literal hexadecimal address in GDB.
+- Recalculate absolute addresses after every process restart.
+- Verify that an address belongs to the expected mapping before reading it.
+- A "No such file or directory" source warning does not mean the breakpoint
+  failed. It means GDB has debug line information but cannot find the original
+  source file at its recorded path.
+- ptype reveals a function's ABI-level parameter and return types when debug
+  type information is available.
+- A symbol name does not guarantee that the address is a direct
+  implementation; it may be a small wrapper or jump stub.
+- When reading a float, cast the address to float*, not usize*.
+- Commands using ESP and 4-byte pointers here are specific to the 32-bit
+  i686 game build.
+
+End of guide.
+
