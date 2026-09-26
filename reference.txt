@@ -1,0 +1,365 @@
+GOLDSRC gEngfuncs REFERENCE
+============================
+
+Source
+------
+Cleaned and deduplicated from repeated GDB dumps of gEngfuncs.
+The symbol-resolved $3/$4 dumps contained the same information; the raw
+$1/$2/$5 dumps were also duplicates. Only one copy is retained here.
+
+How to read this file
+---------------------
+Each entry contains:
+
+  [index] +byte_offset field_name
+          runtime_address  resolved_symbol
+
+This is a 32-bit i686 process, so each function/data pointer occupies
+4 bytes. Therefore:
+
+  byte_offset = slot_index * 4
+
+Example: pTriAPI is slot 82, so its offset is 82 * 4 = 328 = 0x148.
+
+Runtime addresses such as 0xea0833e0 belong to this particular process
+run and can change after restarting because of ASLR. Field order and byte
+offsets are properties of this exact cl_enginefuncs_s layout/build.
+
+GDB note
+--------
+The command:
+
+  p *gEngfuncs
+
+produced:
+
+  Structure has no component named operator*.
+
+That happens because gEngfuncs is already a structure object, not a
+pointer. Print it with:
+
+  p gEngfuncs
+
+If you instead have a pointer to cl_enginefuncs_s, then dereferencing that
+pointer with p *pointer_name is appropriate.
+
+Sprite and basic screen drawing
+-------------------------------
+[000] +0x000 pfnSPR_Load
+      0xea0833e0 SPR_Load
+[001] +0x004 pfnSPR_Frames
+      0xea0836e0 SPR_Frames
+[002] +0x008 pfnSPR_Height
+      0xea083780 SPR_Height
+[003] +0x00c pfnSPR_Width
+      0xea083720 SPR_Width
+[004] +0x010 pfnSPR_Set
+      0xea0837f0 SPR_Set
+[005] +0x014 pfnSPR_Draw
+      0xea0839b0 SPR_Draw
+[006] +0x018 pfnSPR_DrawHoles
+      0xea083a60 SPR_DrawHoles
+[007] +0x01c pfnSPR_DrawAdditive
+      0xea083b10 SPR_DrawAdditive
+[008] +0x020 pfnSPR_EnableScissor
+      0xea083cb0 SPR_EnableScissor
+[009] +0x024 pfnSPR_DisableScissor
+      0xea083d00 SPR_DisableScissor
+[010] +0x028 pfnSPR_GetList
+      0xea0b2cf0 SPR_GetList
+[011] +0x02c pfnFillRGBA
+      0xea0a6f50 Draw_FillRGBA
+[012] +0x030 pfnGetScreenInfo
+      0xea0e5c60 hudGetScreenInfo
+[013] +0x034 pfnSetCrosshair
+      0xea083360 SetCrosshair
+
+Commands, variables, messages, sound, and vectors
+-------------------------------------------------
+[014] +0x038 pfnRegisterVariable
+      0xea0e5cd0 hudRegisterVariable
+[015] +0x03c pfnGetCvarFloat
+      0xea0e5d30 hudGetCvarFloat
+[016] +0x040 pfnGetCvarString
+      0xea0e5d70 hudGetCvarString
+[017] +0x044 pfnAddCommand
+      0xea0e5db0 hudAddCommand
+[018] +0x048 pfnHookUserMsg
+      0xea0e5f50 hudHookUserMsg
+[019] +0x04c pfnServerCmd
+      0xea0e5df0 hudServerCmd
+[020] +0x050 pfnClientCmd
+      0xea0e5eb0 hudClientCmd
+[021] +0x054 pfnGetPlayerInfo
+      0xea0e5f90 hudGetPlayerInfo
+[022] +0x058 pfnPlaySoundByName
+      0xea0e60c0 hudPlaySoundByName
+[023] +0x05c pfnPlaySoundByIndex
+      0xea0e62f0 hudPlaySoundByIndex
+[024] +0x060 pfnAngleVectors
+      0xea01f6e0 AngleVectors
+
+Text, console, window, and view
+-------------------------------
+[025] +0x064 pfnTextMessageGet
+      0xea062be0 TextMessageGet
+[026] +0x068 pfnDrawCharacter
+      0xea062d10 TextMessageDrawCharacter
+[027] +0x06c pfnDrawConsoleString
+      0xea0a5530 Draw_String
+[028] +0x070 pfnDrawSetTextColor
+      0xea0a5450 Draw_SetTextColor
+[029] +0x074 pfnDrawConsoleStringLen
+      0xea0e6450 hudDrawConsoleStringLen
+[030] +0x078 pfnConsolePrint
+      0xea0e64b0 hudConsolePrint
+[031] +0x07c pfnCenterPrint
+      0xea0e64e0 hudCenterPrint
+[032] +0x080 GetWindowCenterX
+      0xea0b1f60 hudCenterX
+[033] +0x084 GetWindowCenterY
+      0xea0b1f80 hudCenterY
+[034] +0x088 GetViewAngles
+      0xea0b1fa0 hudGetViewAngles
+[035] +0x08c SetViewAngles
+      0xea0b1fe0 hudSetViewAngles
+[036] +0x090 GetMaxClients
+      0xea0b2020 hudGetMaxClients
+[037] +0x094 Cvar_SetValue
+      0xea004850 Cvar_SetValue
+[038] +0x098 Cmd_Argc
+      0xe9ffbca0 Cmd_Argc
+[039] +0x09c Cmd_Argv
+      0xe9ffbcc0 Cmd_Argv
+[040] +0x0a0 Con_Printf
+      0xea0e8b60 Con_Printf
+[041] +0x0a4 Con_DPrintf
+      0xea0e8e10 Con_DPrintf
+[042] +0x0a8 Con_NPrintf
+      0xea0e9450 Con_NPrintf
+[043] +0x0ac Con_NXPrintf
+      0xea0e94f0 Con_NXPrintf
+
+Player, entity, movement, and model access
+------------------------------------------
+[044] +0x0b0 PhysInfo_ValueForKey
+      0xea0b2480 hudPhysInfo_ValueForKey
+[045] +0x0b4 ServerInfo_ValueForKey
+      0xea0b2450 hudServerInfo_ValueForKey
+[046] +0x0b8 GetClientMaxspeed
+      0xea0b21e0 hudGetClientMaxspeed
+[047] +0x0bc CheckParm
+      0xea02ccf0 hudCheckParm
+[048] +0x0c0 Key_Event
+      0xea0f9f70 Key_Event
+[049] +0x0c4 GetMousePosition
+      0xea0b2b50 hudGetMousePosition
+[050] +0x0c8 IsNoClipping
+      0xea0b2040 hudIsNoClipping
+[051] +0x0cc GetLocalPlayer
+      0xea0b2080 hudGetLocalPlayer
+[052] +0x0d0 GetViewModel
+      0xea0b20b0 hudGetViewModel
+[053] +0x0d4 GetEntityByIndex
+      0xea0b20d0 hudGetEntityByIndex
+[054] +0x0d8 GetClientTime
+      0xea0b2110 hudGetClientTime
+[055] +0x0dc V_CalcShake
+      0xea0c44d0 V_CalcShake
+[056] +0x0e0 V_ApplyShake
+      0xea0c4730 V_ApplyShake
+[057] +0x0e4 PM_PointContents
+      0xea025210 PM_PointContents
+[058] +0x0e8 PM_WaterEntity
+      0xea0252c0 PM_WaterEntity
+[059] +0x0ec PM_TraceLine
+      0xea026f20 PM_TraceLine
+[060] +0x0f0 CL_LoadModel
+      0xea0b2930 CL_LoadModel
+[061] +0x0f4 CL_CreateVisibleEntity
+      0xea0b2160 CL_CreateVisibleEntity
+[062] +0x0f8 GetSpritePointer
+      0xea0b2910 hudGetSpritePointer
+
+Events, random values, hooks, and screen state
+----------------------------------------------
+[063] +0x0fc pfnPlaySoundByNameAtLocation
+      0xea0e63b0 hudPlaySoundByNameAtLocation
+[064] +0x100 pfnPrecacheEvent
+      0xea0b28a0 hudPrecacheEvent
+[065] +0x104 pfnPlaybackEvent
+      0xea0b26b0 hudPlaybackEvent
+[066] +0x108 pfnWeaponAnim
+      0xea0b2660 hudWeaponAnim
+[067] +0x10c pfnRandomFloat
+      0xea02bf60 RandomFloat
+[068] +0x110 pfnRandomLong
+      0xea02bfc0 RandomLong
+[069] +0x114 pfnHookEvent
+      0xea085ca0 CL_HookEvent
+[070] +0x118 Con_IsVisible
+      0xea0e95b0 Con_IsVisible
+[071] +0x11c pfnGetGameDirectory
+      0xea0b2200 hudGetGameDir
+[072] +0x120 pfnGetCvarPointer
+      0xea004060 Cvar_FindVar
+[073] +0x124 Key_LookupBinding
+      0xea0f9a50 Key_NameForBinding
+[074] +0x128 pfnGetLevelName
+      0xea0b2220 hudGetLevelName
+[075] +0x12c pfnGetScreenFade
+      0xea0b2250 hudGetScreenFade
+[076] +0x130 pfnSetScreenFade
+      0xea0b2280 hudSetScreenFade
+
+VGUI, files, and engine sub-API tables
+--------------------------------------
+[077] +0x134 VGui_GetPanel
+      0xea0e8300 VGuiWrap_GetPanel()
+[078] +0x138 VGui_ViewportPaintBackground
+      0xea0c35f0 VGui_ViewportPaintBackground(int*)
+[079] +0x13c COM_LoadFile
+      0xea002980 COM_LoadFile
+[080] +0x140 COM_ParseFile
+      0xea0b2ca0 COM_ParseFile
+[081] +0x144 COM_FreeFile
+      0xea002b50 COM_FreeFile
+[082] +0x148 pTriAPI
+      0xea1e1660 tri
+[083] +0x14c pEfxAPI
+      0xea1e16e0 efx
+[084] +0x150 pEventAPI
+      0xea1e1820 eventapi
+[085] +0x154 pDemoAPI
+      0xea1daa20 demoapi
+[086] +0x158 pNetAPI
+      0xea1e1220 netapi
+[087] +0x15c pVoiceTweak
+      0xea1e0d10 g_VoiceTweakAPI
+
+Spectating, maps, player identity, and input
+--------------------------------------------
+[088] +0x160 IsSpectateOnly
+      0xea089080 CL_IsSpectateOnly
+[089] +0x164 LoadMapSprite
+      0xea0c9a70 R_LoadMapSprite
+[090] +0x168 COM_AddAppDirectoryToSearchPath
+      0xea0b2630 COM_AddAppDirectoryToSearchPath
+[091] +0x16c COM_ExpandFilename
+      0xea0b2580 ClientDLL_ExpandFileName
+[092] +0x170 PlayerInfo_ValueForKey
+      0xea0b23f0 PlayerInfo_ValueForKey
+[093] +0x174 PlayerInfo_SetValueForKey
+      0xea0b24b0 PlayerInfo_SetValueForKey
+[094] +0x178 GetPlayerUniqueID
+      0xea0b22b0 GetPlayerUniqueID
+[095] +0x17c GetTrackerIDForPlayer
+      0xea0b2340 GetTrackerIDForPlayer
+[096] +0x180 GetPlayerForTrackerID
+      0xea0b2360 GetPlayerForTrackerID
+[097] +0x184 pfnServerCmdUnreliable
+      0xea0e5e50 hudServerCmdUnreliable
+[098] +0x188 pfnGetMousePos
+      0xea0b2a00 SDL_GetMousePos
+[099] +0x18c pfnSetMousePos
+      0xea0b29d0 SDL_SetMousePos
+[100] +0x190 pfnSetMouseEnable
+      0xea10bea0 SetMouseEnable
+[101] +0x194 GetFirstCvarPtr
+      0xea0b2380 GetFirstCVarPtr
+[102] +0x198 GetFirstCmdFunctionHandle
+      0xea0b23b0 GetFirstCmdFunctionHandle
+[103] +0x19c GetNextCmdFunctionHandle
+      0xea0b2390 GetNextCmdFunctionHandle
+[104] +0x1a0 GetCmdFunctionName
+      0xea0b23a0 GetCmdFunctionName
+[105] +0x1a4 hudGetClientOldTime
+      0xea0b2130 hudGetClientOldTime
+[106] +0x1a8 hudGetServerGravityValue
+      0xea0b2150 hudGetServerGravityValue
+[107] +0x1ac hudGetModelByIndex
+      0xea0b29c0 hudGetModelByIndex
+
+Filters, sequences, VGUI2 drawing, and extensions
+-------------------------------------------------
+[108] +0x1b0 pfnSetFilterMode
+      0xea0832e0 SetFilterMode
+[109] +0x1b4 pfnSetFilterColor
+      0xea083300 SetFilterColor
+[110] +0x1b8 pfnSetFilterBrightness
+      0xea083340 SetFilterBrightness
+[111] +0x1bc pfnSequenceGet
+      0xea0d0ab0 SequenceGet
+[112] +0x1c0 pfnSPR_DrawGeneric
+      0xea083bc0 SPR_DrawGeneric
+[113] +0x1c4 pfnSequencePickSentence
+      0xea0cf9c0 SequencePickSentence
+[114] +0x1c8 pfnDrawString
+      0xea110080 VGUI2_DrawStringClient(int, int, char const*, int, int, int)
+[115] +0x1cc pfnDrawStringReverse
+      0xea110160 VGUI2_DrawStringReverseClient(int, int, char const*, int, int, int)
+[116] +0x1d0 LocalPlayerInfo_ValueForKey
+      0xea0b23c0 LocalPlayerInfo_ValueForKey
+[117] +0x1d4 pfnVGUI2DrawCharacter
+      0xea10fd20 VGUI2_Draw_Character(int, int, int, unsigned int)
+[118] +0x1d8 pfnVGUI2DrawCharacterAdd
+      0xea10fdf0 VGUI2_Draw_CharacterAdd(int, int, int, int, int, int, unsigned int)
+[119] +0x1dc COM_GetApproxWavePlayLength
+      0xea003ee0 COM_GetApproxWavePlayLength
+[120] +0x1e0 pfnGetCareerUI
+      0xea0e7d10 VguiWrap2_GetCareerUI()
+[121] +0x1e4 Cvar_Set
+      0xea0047d0 Cvar_Set
+[122] +0x1e8 pfnIsCareerMatch
+      0xea0e7cf0 VGuiWrap2_IsInCareerMatch()
+[123] +0x1ec pfnPlaySoundVoiceByName
+      0xea0e6230 hudPlaySoundVoiceByName
+[124] +0x1f0 pfnPrimeMusicStream
+      0xea101b20 PrimeMusicStream(char*, int)
+[125] +0x1f4 GetAbsoluteTime
+      0xea03bf90 Sys_FloatTime
+[126] +0x1f8 pfnProcessTutorMessageDecayBuffer
+      0xea0e7da0 ProcessTutorMessageDecayBuffer(int*, int)
+[127] +0x1fc pfnConstructTutorMessageDecayBuffer
+      0xea0e7e10 ConstructTutorMessageDecayBuffer(int*, int)
+[128] +0x200 pfnResetTutorMessageDecayData
+      0xea0e7fc0 ResetTutorMessageDecayData()
+[129] +0x204 pfnPlaySoundByNameAtPitch
+      0xea0e6170 hudPlaySoundByNameAtPitch
+[130] +0x208 pfnFillRGBABlend
+      0xea0a70f0 Draw_FillRGBABlend
+[131] +0x20c pfnGetAppID
+      0xea054380 GetGameAppID
+[132] +0x210 pfnGetAliasList
+      0xea0b1f50 GetAliasesList
+[133] +0x214 pfnVguiWrap2_GetMouseDelta
+      0xea0e7ff0 VguiWrap2_GetMouseDelta(int*, int*)
+[134] +0x218 pfnFilteredClientCmd
+      0xea0e5ef0 hudFilteredClientCmd
+
+Key entries used during the investigation
+-----------------------------------------
+[011] +0x02c pfnFillRGBA
+      0xea0a6f50 Draw_FillRGBA
+[012] +0x030 pfnGetScreenInfo
+      0xea0e5c60 hudGetScreenInfo
+[034] +0x088 GetViewAngles
+      0xea0b1fa0 hudGetViewAngles
+[035] +0x08c SetViewAngles
+      0xea0b1fe0 hudSetViewAngles
+[051] +0x0cc GetLocalPlayer
+      0xea0b2080 hudGetLocalPlayer
+[053] +0x0d4 GetEntityByIndex
+      0xea0b20d0 hudGetEntityByIndex
+[059] +0x0ec PM_TraceLine
+      0xea026f20 PM_TraceLine
+[082] +0x148 pTriAPI
+      0xea1e1660 tri
+[114] +0x1c8 pfnDrawString
+      0xea110080 VGUI2_DrawStringClient(int, int, char const*, int, int, int)
+[115] +0x1cc pfnDrawStringReverse
+      0xea110160 VGUI2_DrawStringReverseClient(int, int, char const*, int, int, int)
+[117] +0x1d4 pfnVGUI2DrawCharacter
+      0xea10fd20 VGUI2_Draw_Character(int, int, int, unsigned int)
+[118] +0x1d8 pfnVGUI2DrawCharacterAdd
+      0xea10fdf0 VGUI2_Draw_CharacterAdd(int, int, int, int, int, int, unsigned int)
