@@ -1,45 +1,30 @@
 use libc::{c_char, c_int, c_void};
-use std::{ffi::c_short, sync::OnceLock};
+use std::sync::OnceLock;
 use thiserror::Error;
 
-type GetRelativeMouseStateFunction = unsafe extern "C" fn(*mut c_int, *mut c_int) -> u32;
-static ORIGINAL_GET_RELATIVE_MOUSE_STATE: OnceLock<GetRelativeMouseStateFunction> = OnceLock::new();
+mod goldsrc_entity_types;
+use crate::goldsrc_entity_types::*;
 
-type HudRedrawFunction = unsafe extern "C" fn(f32, c_int) -> c_int;
-static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
-
-static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
-
+const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
-
-const PREDICTED_PLAYERS_OFFSET: usize = 0x36e3e0;
-const PREDICTED_PLAYER_SIZE: usize = 0x28;
-
 const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
+const GET_MAX_CLIENTS_FUNCTION_OFFSET: usize = 0x90;
+const GET_ENTITY_BY_INDEX_FUNCTION_OFFSET: usize = 0xd4;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
 const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
 const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
+const GET_LOCAL_PLAYER_FUNCTION_OFFSET: usize = 51 * 4;
 
-#[repr(C)]
-struct ScreenInfo {
-    i_size: c_int,
-    i_width: c_int,
-    i_height: c_int,
-    i_flags: c_int,
-    i_char_height: c_int,
-    i_char_widths: [c_short; 256],
-}
-
-type GetScreenInfoFunction = unsafe extern "C" fn(*mut ScreenInfo) -> c_int;
+static ORIGINAL_GET_RELATIVE_MOUSE_STATE: OnceLock<GetRelativeMouseStateFunction> = OnceLock::new();
+static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
+static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
 static GET_SCREEN_INFO: OnceLock<GetScreenInfoFunction> = OnceLock::new();
-
-type ScreenTransformFunction = unsafe extern "C" fn(*const f32, *mut f32) -> c_int;
+static GET_ENTITY_BY_INDEX: OnceLock<GetEntityByIndexFunction> = OnceLock::new();
+static GET_MAX_CLIENTS: OnceLock<GetMaxClientsFunction> = OnceLock::new();
 static SCREEN_TRANSFORM: OnceLock<ScreenTransformFunction> = OnceLock::new();
-
-const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
-type FillRGBAFunction =
-    unsafe extern "C" fn(c_int, c_int, c_int, c_int, c_int, c_int, c_int, c_int) -> ();
 static FILL_RGBA: OnceLock<FillRGBAFunction> = OnceLock::new();
+static GET_LOCAL_PLAYER: OnceLock<GetLocalPlayerFunction> = OnceLock::new();
+static PLAYER_INFO_ADDRESS: OnceLock<usize> = OnceLock::new();
 
 #[derive(Copy, Clone)]
 struct BaseAddresses {
@@ -68,6 +53,50 @@ fn log(msg: &str) {
             msg.len(),
         );
     }
+}
+
+fn get_player_info_array() {
+    if PLAYER_INFO_ADDRESS.get().is_some() {
+        return;
+    }
+
+    const CLIENT_PATH: &[u8] = b"/home/iago/probe/hello_cs/HLCS/game/cstrike/cl_dlls/client.so\0";
+
+    const SYMBOL_NAME: &[u8] = b"g_PlayerExtraInfo\0";
+
+    let handle = unsafe {
+        libc::dlopen(
+            CLIENT_PATH.as_ptr().cast::<c_char>(),
+            libc::RTLD_NOW | libc::RTLD_NOLOAD,
+        )
+    };
+
+    if handle.is_null() {
+        return;
+    }
+
+    let symbol = unsafe { libc::dlsym(handle, SYMBOL_NAME.as_ptr().cast::<c_char>()) };
+
+    if symbol.is_null() {
+        return;
+    }
+
+    let address = symbol as usize;
+    let _ = PLAYER_INFO_ADDRESS.set(address);
+}
+
+fn get_player_info(index: usize) -> Option<ExtraPlayerInfo> {
+    if index >= 65 {
+        return None;
+    }
+
+    let address = *PLAYER_INFO_ADDRESS.get()?;
+
+    let array= address as *const ExtraPlayerInfo;
+
+    Some(unsafe {
+        std::ptr::read_volatile(array.add(index))
+    })
 }
 
 fn find_original_function() -> Option<GetRelativeMouseStateFunction> {
@@ -127,6 +156,11 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     let _ = get_screen_transform_function();
     let _ = get_fill_rgba_function();
     let _ = get_screen_info_function();
+    let _ = get_max_clients_function();
+    let _ = get_entity_by_index_function();
+    let _ = get_player_info_array();
+    let _ = get_local_player_function();
+
 
     unsafe { original_function(x, y) }
 }
@@ -162,6 +196,80 @@ fn install_hud_redraw_init_hook() -> bool {
     true
 }
 
+fn get_entity_by_index_function() {
+    if GET_ENTITY_BY_INDEX.get().is_some() {
+        return;
+    }
+
+    let addresses = match find_base_addresses() {
+        Ok(base_addresses) => base_addresses,
+        Err(err) => {
+            log(&err.to_string());
+            return;
+        }
+    };
+
+    let get_entity_by_index_slot =
+        (addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_ENTITY_BY_INDEX_FUNCTION_OFFSET)
+            as *const *const c_void;
+
+    let get_entity_index_ptr = unsafe { std::ptr::read(get_entity_by_index_slot) };
+    let function = unsafe {
+        std::mem::transmute::<*const c_void, GetEntityByIndexFunction>(get_entity_index_ptr)
+    };
+
+    let _ = GET_ENTITY_BY_INDEX.set(function);
+}
+
+fn get_local_player_function() {
+    if GET_LOCAL_PLAYER.get().is_some() {
+        return;
+    }
+
+    let addresses = match find_base_addresses() {
+        Ok(base_addresses) => base_addresses,
+        Err(err) => {
+            log(&err.to_string());
+            return;
+        }
+    };
+
+    let get_local_player_slot =
+        (addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_LOCAL_PLAYER_FUNCTION_OFFSET)
+            as *const *const c_void;
+
+    let get_local_player_ptr = unsafe { std::ptr::read(get_local_player_slot) };
+    let function = unsafe {
+        std::mem::transmute::<*const c_void, GetLocalPlayerFunction>(get_local_player_ptr)
+    };
+
+    let _ = GET_LOCAL_PLAYER.set(function);
+}
+
+fn get_max_clients_function() {
+    if GET_MAX_CLIENTS.get().is_some() {
+        return;
+    }
+
+    let addresses = match find_base_addresses() {
+        Ok(base_addresses) => base_addresses,
+        Err(err) => {
+            log(&err.to_string());
+            return;
+        }
+    };
+
+    let get_max_clients_slot = (addresses.hw
+        + GENGFUNCS_STRUCT_OFFSET
+        + GET_MAX_CLIENTS_FUNCTION_OFFSET) as *const *const c_void;
+
+    let get_max_clients_ptr = unsafe { std::ptr::read(get_max_clients_slot) };
+    let function =
+        unsafe { std::mem::transmute::<*const c_void, GetMaxClientsFunction>(get_max_clients_ptr) };
+
+    let _ = GET_MAX_CLIENTS.set(function);
+}
+
 fn get_screen_info_function() {
     if GET_SCREEN_INFO.get().is_some() {
         return;
@@ -175,8 +283,9 @@ fn get_screen_info_function() {
         }
     };
 
-    let get_screen_info_slot =
-        (addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_SCREEN_INFO_FUNCTION_OFFSET) as *const *const c_void;
+    let get_screen_info_slot = (addresses.hw
+        + GENGFUNCS_STRUCT_OFFSET
+        + GET_SCREEN_INFO_FUNCTION_OFFSET) as *const *const c_void;
 
     let get_screen_info_ptr = unsafe { std::ptr::read(get_screen_info_slot) };
     let function =
@@ -264,26 +373,63 @@ impl Line {
 }
 
 fn print_players_position() {
-    let addresses = match find_base_addresses() {
-        Ok(base_addresses) => base_addresses,
-        Err(err) => {
-            log(&err.to_string());
-            return;
-        }
+    let get_max_clients = match GET_MAX_CLIENTS.get() {
+        Some(function) => function,
+        None => return,
+    };
+    let get_entity_by_index = match GET_ENTITY_BY_INDEX.get() {
+        Some(function) => function,
+        None => return,
+    };
+    let get_local_player = match GET_LOCAL_PLAYER.get() {
+        Some(function) => function,
+        None => return,
     };
 
-    for index in 0..32 {
-        let entry = addresses.hw + PREDICTED_PLAYERS_OFFSET + (index * PREDICTED_PLAYER_SIZE);
-        let active = unsafe { std::ptr::read_volatile((entry + 0xc) as *const c_int) };
+    let clients = unsafe { get_max_clients() };
 
-        if active == 0 {
+    for index in 1..clients {
+        let entity = unsafe { get_entity_by_index(index) };
+        if entity.is_null() {
+            log("entity is null");
             continue;
         }
 
-        let x = unsafe { std::ptr::read_volatile((entry + 0x10) as *const f32) };
-        let y = unsafe { std::ptr::read_volatile((entry + 0x14) as *const f32) };
-        let z = unsafe { std::ptr::read_volatile((entry + 0x18) as *const f32) };
-        // log(&format!("player[{index}]: x={x}, y={y}, z={z}\n"));
+        let entity = unsafe { entity.read() };
+
+        if entity.player == 0 {
+            continue;
+        }
+
+        let player_info = match get_player_info(index as usize) {
+            Some(info) => info,
+            None => return,
+        };
+
+        if player_info.dead != 0 {
+            continue;
+        }
+
+        let local_player = unsafe {
+           get_local_player() 
+        };
+
+        if local_player.is_null() {
+            return
+        }
+
+        let local_player = unsafe {
+          local_player.read()  
+        };
+
+        let local_player_info = match get_player_info(local_player.index as usize) {
+            Some(info) => info,
+            None => return,
+        };
+
+        if local_player_info.teamnumber == player_info.teamnumber {
+            continue
+        }
 
         let screen_transform = match SCREEN_TRANSFORM.get() {
             Some(function) => function,
@@ -310,6 +456,11 @@ fn print_players_position() {
 
         let torso_up = 28.0;
         let torso_down = 36.0;
+
+        let x = entity.origin[0];
+        let y = entity.origin[1];
+        let z = entity.origin[2];
+
 
         let coords_head = [x, y, z + torso_up];
         let coords_feet = [x, y, z - torso_down];
