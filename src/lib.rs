@@ -1,7 +1,5 @@
 use libc::{c_char, c_int, c_void};
-use std::{
-    sync::{OnceLock},
-};
+use std::{ffi::c_short, sync::OnceLock};
 use thiserror::Error;
 
 type GetRelativeMouseStateFunction = unsafe extern "C" fn(*mut c_int, *mut c_int) -> u32;
@@ -17,13 +15,24 @@ const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const PREDICTED_PLAYERS_OFFSET: usize = 0x36e3e0;
 const PREDICTED_PLAYER_SIZE: usize = 0x28;
 
-// triangleapi_s:
-// int version                = +0x00
-// 11 function pointers      = +0x04 through +0x2c
-// WorldToScreen             = +0x30
-const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
 const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
+const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
 const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
+const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
+
+#[repr(C)]
+struct ScreenInfo {
+    i_size: c_int,
+    i_width: c_int,
+    i_height: c_int,
+    i_flags: c_int,
+    i_char_height: c_int,
+    i_char_widths: [c_short; 256],
+}
+
+type GetScreenInfoFunction = unsafe extern "C" fn(*mut ScreenInfo) -> c_int;
+static GET_SCREEN_INFO: OnceLock<GetScreenInfoFunction> = OnceLock::new();
+
 type ScreenTransformFunction = unsafe extern "C" fn(*const f32, *mut f32) -> c_int;
 static SCREEN_TRANSFORM: OnceLock<ScreenTransformFunction> = OnceLock::new();
 
@@ -117,6 +126,7 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     let _ = install_hud_redraw_init_hook();
     let _ = get_screen_transform_function();
     let _ = get_fill_rgba_function();
+    let _ = get_screen_info_function();
 
     unsafe { original_function(x, y) }
 }
@@ -150,6 +160,29 @@ fn install_hud_redraw_init_hook() -> bool {
         std::ptr::write(slot, HookedHud_Redraw as *const () as usize);
     }
     true
+}
+
+fn get_screen_info_function() {
+    if GET_SCREEN_INFO.get().is_some() {
+        return;
+    }
+
+    let addresses = match find_base_addresses() {
+        Ok(base_addresses) => base_addresses,
+        Err(err) => {
+            log(&err.to_string());
+            return;
+        }
+    };
+
+    let get_screen_info_slot =
+        (addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_SCREEN_INFO_FUNCTION_OFFSET) as *const *const c_void;
+
+    let get_screen_info_ptr = unsafe { std::ptr::read(get_screen_info_slot) };
+    let function =
+        unsafe { std::mem::transmute::<*const c_void, GetScreenInfoFunction>(get_screen_info_ptr) };
+
+    let _ = GET_SCREEN_INFO.set(function);
 }
 
 fn get_fill_rgba_function() {
@@ -257,6 +290,24 @@ fn print_players_position() {
             None => return,
         };
 
+        let get_screen_info = match GET_SCREEN_INFO.get() {
+            Some(function) => function,
+            None => return,
+        };
+
+        let mut screen_info = ScreenInfo {
+            i_size: std::mem::size_of::<ScreenInfo>() as c_int,
+            i_width: 0,
+            i_height: 0,
+            i_flags: 0,
+            i_char_height: 0,
+            i_char_widths: [0; 256],
+        };
+
+        let _ = unsafe {
+            get_screen_info(&mut screen_info);
+        };
+
         let torso_up = 28.0;
         let torso_down = 36.0;
 
@@ -273,11 +324,11 @@ fn print_players_position() {
             unsafe { screen_transform(coords_feet.as_ptr(), screen_feet.as_mut_ptr()) };
 
         if head_behind == 0 && feet_behind == 0 {
-            let head_x = ((screen_head[0] + 1.0) * 0.5 * 800.0) as c_int;
-            let head_y = ((1.0 - screen_head[1]) * 0.5 * 600.0) as c_int;
+            let head_x = ((screen_head[0] + 1.0) * 0.5 * screen_info.i_width as f32) as c_int;
+            let head_y = ((1.0 - screen_head[1]) * 0.5 * screen_info.i_height as f32) as c_int;
 
-            let feet_x = ((screen_feet[0] + 1.0) * 0.5 * 800.0) as c_int;
-            let feet_y = ((1.0 - screen_feet[1]) * 0.5 * 600.0) as c_int;
+            let feet_x = ((screen_feet[0] + 1.0) * 0.5 * screen_info.i_width as f32) as c_int;
+            let feet_y = ((1.0 - screen_feet[1]) * 0.5 * screen_info.i_height as f32) as c_int;
 
             let top = head_y.min(feet_y);
             let bottom = head_y.max(feet_y);
@@ -368,9 +419,7 @@ fn find_base_addresses() -> Result<BaseAddresses, BaseAddressError> {
         }
     };
 
-    let base_addresses = BaseAddresses {
-        hw: hw_address,
-    };
+    let base_addresses = BaseAddresses { hw: hw_address };
 
     let _ = BASE_ADDRESSES.set(base_addresses);
 
