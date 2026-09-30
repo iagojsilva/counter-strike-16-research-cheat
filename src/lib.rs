@@ -2,6 +2,9 @@ use libc::{c_char, c_int, c_void};
 use std::sync::OnceLock;
 use thiserror::Error;
 
+mod engine;
+use crate::engine::*;
+
 mod goldsrc_entity_types;
 use crate::goldsrc_entity_types::*;
 
@@ -25,6 +28,7 @@ static SCREEN_TRANSFORM: OnceLock<ScreenTransformFunction> = OnceLock::new();
 static FILL_RGBA: OnceLock<FillRGBAFunction> = OnceLock::new();
 static GET_LOCAL_PLAYER: OnceLock<GetLocalPlayerFunction> = OnceLock::new();
 static PLAYER_INFO_ADDRESS: OnceLock<usize> = OnceLock::new();
+static ENGINE_API: OnceLock<EngineApi> = OnceLock::new();
 
 #[derive(Copy, Clone)]
 struct BaseAddresses {
@@ -92,11 +96,9 @@ fn get_player_info(index: usize) -> Option<ExtraPlayerInfo> {
 
     let address = *PLAYER_INFO_ADDRESS.get()?;
 
-    let array= address as *const ExtraPlayerInfo;
+    let array = address as *const ExtraPlayerInfo;
 
-    Some(unsafe {
-        std::ptr::read_volatile(array.add(index))
-    })
+    Some(unsafe { std::ptr::read_volatile(array.add(index)) })
 }
 
 fn find_original_function() -> Option<GetRelativeMouseStateFunction> {
@@ -152,6 +154,12 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
         return 0;
     };
 
+    ENGINE_API.get_or_init(|| {
+        let api = EngineApi::new();
+        api.init();
+        api
+    });
+
     let _ = install_hud_redraw_init_hook();
     let _ = get_screen_transform_function();
     let _ = get_fill_rgba_function();
@@ -160,7 +168,6 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     let _ = get_entity_by_index_function();
     let _ = get_player_info_array();
     let _ = get_local_player_function();
-
 
     unsafe { original_function(x, y) }
 }
@@ -234,9 +241,9 @@ fn get_local_player_function() {
         }
     };
 
-    let get_local_player_slot =
-        (addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_LOCAL_PLAYER_FUNCTION_OFFSET)
-            as *const *const c_void;
+    let get_local_player_slot = (addresses.hw
+        + GENGFUNCS_STRUCT_OFFSET
+        + GET_LOCAL_PLAYER_FUNCTION_OFFSET) as *const *const c_void;
 
     let get_local_player_ptr = unsafe { std::ptr::read(get_local_player_slot) };
     let function = unsafe {
@@ -372,7 +379,7 @@ impl Line {
     }
 }
 
-fn print_players_position() {
+fn print_players_position(eng_api: &EngineApi) {
     let get_max_clients = match GET_MAX_CLIENTS.get() {
         Some(function) => function,
         None => return,
@@ -410,17 +417,13 @@ fn print_players_position() {
             continue;
         }
 
-        let local_player = unsafe {
-           get_local_player() 
-        };
+        let local_player = unsafe { get_local_player() };
 
         if local_player.is_null() {
-            return
+            return;
         }
 
-        let local_player = unsafe {
-          local_player.read()  
-        };
+        let local_player = unsafe { local_player.read() };
 
         let local_player_info = match get_player_info(local_player.index as usize) {
             Some(info) => info,
@@ -428,7 +431,7 @@ fn print_players_position() {
         };
 
         if local_player_info.teamnumber == player_info.teamnumber {
-            continue
+            continue;
         }
 
         let screen_transform = match SCREEN_TRANSFORM.get() {
@@ -460,7 +463,6 @@ fn print_players_position() {
         let x = entity.origin[0];
         let y = entity.origin[1];
         let z = entity.origin[2];
-
 
         let coords_head = [x, y, z + torso_up];
         let coords_feet = [x, y, z - torso_down];
@@ -584,7 +586,9 @@ pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_i
     };
 
     let result = unsafe { original(time, intermission) };
-    print_players_position();
+    if let Some(eng_api) = ENGINE_API.get() {
+        print_players_position(eng_api);
+    }
 
     result
 }
