@@ -21,7 +21,6 @@ static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
 static GET_SCREEN_INFO: OnceLock<GetScreenInfoFunction> = OnceLock::new();
 static SCREEN_TRANSFORM: OnceLock<ScreenTransformFunction> = OnceLock::new();
 static FILL_RGBA: OnceLock<FillRGBAFunction> = OnceLock::new();
-static PLAYER_INFO_ADDRESS: OnceLock<usize> = OnceLock::new();
 static ENGINE_API: OnceLock<EngineApi> = OnceLock::new();
 
 #[derive(Copy, Clone)]
@@ -50,48 +49,6 @@ fn log(msg: &str) {
             msg.len(),
         );
     }
-}
-
-fn get_player_info_array() {
-    if PLAYER_INFO_ADDRESS.get().is_some() {
-        return;
-    }
-
-    const CLIENT_PATH: &[u8] = b"/home/iago/probe/hello_cs/HLCS/game/cstrike/cl_dlls/client.so\0";
-
-    const SYMBOL_NAME: &[u8] = b"g_PlayerExtraInfo\0";
-
-    let handle = unsafe {
-        libc::dlopen(
-            CLIENT_PATH.as_ptr().cast::<c_char>(),
-            libc::RTLD_NOW | libc::RTLD_NOLOAD,
-        )
-    };
-
-    if handle.is_null() {
-        return;
-    }
-
-    let symbol = unsafe { libc::dlsym(handle, SYMBOL_NAME.as_ptr().cast::<c_char>()) };
-
-    if symbol.is_null() {
-        return;
-    }
-
-    let address = symbol as usize;
-    let _ = PLAYER_INFO_ADDRESS.set(address);
-}
-
-fn get_player_info(index: usize) -> Option<ExtraPlayerInfo> {
-    if index >= 65 {
-        return None;
-    }
-
-    let address = *PLAYER_INFO_ADDRESS.get()?;
-
-    let array = address as *const ExtraPlayerInfo;
-
-    Some(unsafe { std::ptr::read_volatile(array.add(index)) })
 }
 
 fn find_original_function() -> Option<GetRelativeMouseStateFunction> {
@@ -147,21 +104,25 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
         return 0;
     };
 
-    let api = match EngineApi::new() {
-        Ok(eng_api) => eng_api,
-        Err(err) => {
-            eprintln!("{err}");
-            return 1;
-        }
-    };
+    if ENGINE_API.get().is_none() {
+        let api = match EngineApi::new() {
+            Ok(api) => api,
+            Err(err) => {
+                log(&err.to_string());
 
-    ENGINE_API.get_or_init(|| api);
+                // SAFETY: forwards the caller's output pointers to the
+                // correctly resolved original SDL function.
+                return unsafe { original_function(x, y) };
+            }
+        };
+
+        let _ = ENGINE_API.set(api);
+    }
 
     let _ = install_hud_redraw_init_hook();
     let _ = get_screen_transform_function();
     let _ = get_fill_rgba_function();
     let _ = get_screen_info_function();
-    let _ = get_player_info_array();
 
     unsafe { original_function(x, y) }
 }
@@ -196,7 +157,6 @@ fn install_hud_redraw_init_hook() -> bool {
     }
     true
 }
-
 
 fn get_screen_info_function() {
     if GET_SCREEN_INFO.get().is_some() {
@@ -316,7 +276,7 @@ fn print_players_position(eng_api: &EngineApi) {
             continue;
         }
 
-        let player_info = match get_player_info(index as usize) {
+        let player_info = match eng_api.player_info(index as usize) {
             Some(info) => info,
             None => return,
         };
@@ -333,7 +293,7 @@ fn print_players_position(eng_api: &EngineApi) {
 
         let local_player = unsafe { local_player.read() };
 
-        let local_player_info = match get_player_info(local_player.index as usize) {
+        let local_player_info = match eng_api.player_info(local_player.index as usize) {
             Some(info) => info,
             None => return,
         };

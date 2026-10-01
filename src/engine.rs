@@ -1,4 +1,4 @@
-use libc::c_void;
+use libc::{c_char, c_void};
 
 use thiserror::Error;
 
@@ -16,16 +16,19 @@ struct BaseAddresses {
 
 #[derive(Debug, Error)]
 pub enum InitError {
-    #[error("failed to get base address: {0}")]
+    #[error("Failed to get base address: {0}")]
     AddressesParsing(String),
     #[error("Missing function: {0}")]
     MissingFunction(String),
+    #[error("Failed to get handle: {0}")]
+    Handle(String),
 }
 
 pub struct EngineApi {
     max_client_function: GetMaxClientsFunction,
     entity_by_index_function: GetEntityByIndexFunction,
     local_player_function: GetLocalPlayerFunction,
+    player_info_pointer: usize,
 }
 
 impl EngineApi {
@@ -35,6 +38,7 @@ impl EngineApi {
             max_client_function: Self::resolve_max_clients_function(&base_addresses)?,
             entity_by_index_function: Self::resolve_entity_by_index_function(&base_addresses)?,
             local_player_function: Self::resolve_local_player_function(&base_addresses)?,
+            player_info_pointer: Self::resolve_player_info_array()?,
         })
     }
 
@@ -46,6 +50,43 @@ impl EngineApi {
     }
     pub fn local_player(&self) -> *mut ClEntity {
         unsafe { (self.local_player_function)() }
+    }
+
+    pub fn player_info(&self, index: usize) -> Option<ExtraPlayerInfo> {
+        if index >= 65 {
+            return None;
+        }
+
+        let array = self.player_info_pointer as *const ExtraPlayerInfo;
+
+        Some(unsafe { std::ptr::read_volatile(array.add(index)) })
+    }
+
+    fn resolve_player_info_array() -> Result<usize, InitError> {
+        const CLIENT_PATH: &[u8] =
+            b"/home/iago/probe/hello_cs/HLCS/game/cstrike/cl_dlls/client.so\0";
+        const SYMBOL_NAME: &[u8] = b"g_PlayerExtraInfo\0";
+
+        let handle = unsafe {
+            libc::dlopen(
+                CLIENT_PATH.as_ptr().cast::<c_char>(),
+                libc::RTLD_NOW | libc::RTLD_NOLOAD,
+            )
+        };
+
+        if handle.is_null() {
+            return Err(InitError::Handle(String::from("client.so")));
+        }
+
+        let symbol = unsafe { libc::dlsym(handle, SYMBOL_NAME.as_ptr().cast::<c_char>()) };
+
+        if symbol.is_null() {
+            return Err(InitError::MissingFunction(String::from(
+                "player info pointer",
+            )));
+        }
+
+        Ok(symbol as usize)
     }
 
     fn resolve_max_clients_function(
