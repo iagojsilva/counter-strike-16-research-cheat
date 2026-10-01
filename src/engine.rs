@@ -8,6 +8,8 @@ const GET_MAX_CLIENTS_FUNCTION_OFFSET: usize = 0x90;
 const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
 const GET_ENTITY_BY_INDEX_FUNCTION_OFFSET: usize = 0xd4;
 const GET_LOCAL_PLAYER_FUNCTION_OFFSET: usize = 51 * 4;
+const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
+const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
 
 #[derive(Copy, Clone)]
 struct BaseAddresses {
@@ -28,6 +30,7 @@ pub struct EngineApi {
     max_client_function: GetMaxClientsFunction,
     entity_by_index_function: GetEntityByIndexFunction,
     local_player_function: GetLocalPlayerFunction,
+    world_to_screen_fuction: WorldToScreenFunction,
     player_info_pointer: usize,
 }
 
@@ -38,6 +41,7 @@ impl EngineApi {
             max_client_function: Self::resolve_max_clients_function(&base_addresses)?,
             entity_by_index_function: Self::resolve_entity_by_index_function(&base_addresses)?,
             local_player_function: Self::resolve_local_player_function(&base_addresses)?,
+            world_to_screen_fuction: Self::resolve_world_to_screen_function(&base_addresses)?,
             player_info_pointer: Self::resolve_player_info_array()?,
         })
     }
@@ -60,6 +64,33 @@ impl EngineApi {
         let array = self.player_info_pointer as *const ExtraPlayerInfo;
 
         Some(unsafe { std::ptr::read_volatile(array.add(index)) })
+    }
+
+    pub fn world_to_screen(&self, world: *const f32, screen: *mut f32) -> i32 {
+        unsafe { (self.world_to_screen_fuction)(world, screen) }
+    }
+
+    fn resolve_world_to_screen_function(
+        base_addresses: &BaseAddresses,
+    ) -> Result<WorldToScreenFunction, InitError> {
+        let p_tri_api_address = (base_addresses.hw
+            + GENGFUNCS_STRUCT_OFFSET
+            + P_TRI_API_STRUCT_OFFSET) as *const *const c_void;
+        let p_tri_api = unsafe { std::ptr::read(p_tri_api_address) };
+
+        let world_to_screen_address =
+            (p_tri_api as usize + WORLD_TO_SCREEN_OFFSET) as *const *const c_void;
+        let function_address = unsafe { std::ptr::read(world_to_screen_address) };
+
+        if function_address.is_null() {
+            return Err(InitError::MissingFunction(String::from("WorldToScreen")));
+        }
+
+        let function = unsafe {
+            std::mem::transmute::<*const c_void, WorldToScreenFunction>(function_address)
+        };
+
+        Ok(function)
     }
 
     fn resolve_player_info_array() -> Result<usize, InitError> {

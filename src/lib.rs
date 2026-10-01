@@ -12,14 +12,11 @@ const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
-const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
-const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
 
 static ORIGINAL_GET_RELATIVE_MOUSE_STATE: OnceLock<GetRelativeMouseStateFunction> = OnceLock::new();
 static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
 static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
 static GET_SCREEN_INFO: OnceLock<GetScreenInfoFunction> = OnceLock::new();
-static SCREEN_TRANSFORM: OnceLock<ScreenTransformFunction> = OnceLock::new();
 static FILL_RGBA: OnceLock<FillRGBAFunction> = OnceLock::new();
 static ENGINE_API: OnceLock<EngineApi> = OnceLock::new();
 
@@ -120,7 +117,6 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     }
 
     let _ = install_hud_redraw_init_hook();
-    let _ = get_screen_transform_function();
     let _ = get_fill_rgba_function();
     let _ = get_screen_info_function();
 
@@ -206,37 +202,6 @@ fn get_fill_rgba_function() {
     let _ = FILL_RGBA.set(function);
 }
 
-fn get_screen_transform_function() {
-    if SCREEN_TRANSFORM.get().is_some() {
-        return;
-    }
-
-    let addresses = match find_base_addresses() {
-        Ok(base_addresses) => base_addresses,
-        Err(err) => {
-            log(&err.to_string());
-            return;
-        }
-    };
-
-    let p_tri_api_address =
-        (addresses.hw + GENGFUNCS_STRUCT_OFFSET + P_TRI_API_STRUCT_OFFSET) as *const *const c_void;
-    let p_tri_api = unsafe { std::ptr::read(p_tri_api_address) };
-
-    let world_to_screen_address =
-        (p_tri_api as usize + WORLD_TO_SCREEN_OFFSET) as *const *const c_void;
-    let function_address = unsafe { std::ptr::read(world_to_screen_address) };
-
-    if function_address.is_null() {
-        return;
-    }
-
-    let function =
-        unsafe { std::mem::transmute::<*const c_void, ScreenTransformFunction>(function_address) };
-
-    let _ = SCREEN_TRANSFORM.set(function);
-}
-
 struct Line {
     x: i32,
     y: i32,
@@ -302,11 +267,6 @@ fn print_players_position(eng_api: &EngineApi) {
             continue;
         }
 
-        let screen_transform = match SCREEN_TRANSFORM.get() {
-            Some(function) => function,
-            None => return,
-        };
-
         let get_screen_info = match GET_SCREEN_INFO.get() {
             Some(function) => function,
             None => return,
@@ -338,11 +298,9 @@ fn print_players_position(eng_api: &EngineApi) {
         let mut screen_head = [0.0_f32; 2];
         let mut screen_feet = [0.0_f32; 2];
 
-        let head_behind =
-            unsafe { screen_transform(coords_head.as_ptr(), screen_head.as_mut_ptr()) };
+        let head_behind = eng_api.world_to_screen(coords_head.as_ptr(), screen_head.as_mut_ptr());
 
-        let feet_behind =
-            unsafe { screen_transform(coords_feet.as_ptr(), screen_feet.as_mut_ptr()) };
+        let feet_behind = eng_api.world_to_screen(coords_feet.as_ptr(), screen_feet.as_mut_ptr());
 
         if head_behind == 0 && feet_behind == 0 {
             let head_x = ((screen_head[0] + 1.0) * 0.5 * screen_info.i_width as f32) as c_int;

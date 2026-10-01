@@ -16,7 +16,7 @@ pub struct ScreenInfo {
 }
 
 pub type GetScreenInfoFunction = unsafe extern "C" fn(*mut ScreenInfo) -> c_int;
-pub type ScreenTransformFunction = unsafe extern "C" fn(*const f32, *mut f32) -> c_int;
+pub type WorldToScreenFunction = unsafe extern "C" fn(*const f32, *mut f32) -> c_int;
 
 pub type FillRGBAFunction =
     unsafe extern "C" fn(c_int, c_int, c_int, c_int, c_int, c_int, c_int, c_int) -> ();
