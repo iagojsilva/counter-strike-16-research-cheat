@@ -1,5 +1,4 @@
-use libc::{c_char, c_int, c_void};
-use std::sync::OnceLock;
+use libc::c_void;
 
 use thiserror::Error;
 
@@ -44,7 +43,6 @@ impl EngineApi {
             local_player_function: Self::resolve_local_player_function(&base_addresses)?,
         })
     }
-    pub fn init(&self) {}
 
     pub fn max_clients(&self) -> i32 {
         unsafe { (self.max_client_function)() }

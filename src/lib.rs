@@ -155,7 +155,6 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
         }
     };
 
-    api.init();
     ENGINE_API.get_or_init(|| api);
 
     let _ = install_hud_redraw_init_hook();
