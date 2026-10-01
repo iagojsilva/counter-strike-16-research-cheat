@@ -76,7 +76,7 @@ impl EngineApi {
     pub fn new() -> Result<Self, BaseAddressError> {
         let base_addresses = find_base_addresses()?;
         Ok(Self {
-            max_client_function: Self::max_clients_function(base_addresses),
+            max_client_function: Self::resolve_max_clients_function(&base_addresses),
         })
     }
     pub fn init(&self) {
@@ -86,7 +86,7 @@ impl EngineApi {
         unsafe { (self.max_client_function)() }
     }
 
-    fn max_clients_function(base_addresses: BaseAddresses) -> GetMaxClientsFunction {
+    fn resolve_max_clients_function(base_addresses: &BaseAddresses) -> GetMaxClientsFunction {
         let get_max_clients_slot =
             (base_addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_MAX_CLIENTS_FUNCTION_OFFSET)
                 as *const *const c_void;
