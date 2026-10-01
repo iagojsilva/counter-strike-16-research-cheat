@@ -7,6 +7,8 @@ use crate::goldsrc_entity_types::*;
 
 const GET_MAX_CLIENTS_FUNCTION_OFFSET: usize = 0x90;
 const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
+const GET_ENTITY_BY_INDEX_FUNCTION_OFFSET: usize = 0xd4;
+const GET_LOCAL_PLAYER_FUNCTION_OFFSET: usize = 51 * 4;
 
 #[derive(Copy, Clone)]
 struct BaseAddresses {
@@ -29,6 +31,8 @@ pub enum InitError {
 
 pub struct EngineApi {
     max_client_function: GetMaxClientsFunction,
+    entity_by_index_function: GetEntityByIndexFunction,
+    local_player_function: GetLocalPlayerFunction,
 }
 
 impl EngineApi {
@@ -36,12 +40,20 @@ impl EngineApi {
         let base_addresses = Self::find_base_addresses()?;
         Ok(Self {
             max_client_function: Self::resolve_max_clients_function(&base_addresses)?,
+            entity_by_index_function: Self::resolve_entity_by_index_function(&base_addresses)?,
+            local_player_function: Self::resolve_local_player_function(&base_addresses)?,
         })
     }
     pub fn init(&self) {}
 
     pub fn max_clients(&self) -> i32 {
         unsafe { (self.max_client_function)() }
+    }
+    pub fn entity_by_index(&self, index: i32) -> *mut ClEntity {
+        unsafe { (self.entity_by_index_function)(index) }
+    }
+    pub fn local_player(&self) -> *mut ClEntity {
+        unsafe { (self.local_player_function)() }
     }
 
     fn resolve_max_clients_function(
@@ -59,6 +71,45 @@ impl EngineApi {
             std::mem::transmute::<*const c_void, GetMaxClientsFunction>(get_max_clients_ptr)
         };
         Ok(function)
+    }
+
+    fn resolve_entity_by_index_function(
+        base_addresses: &BaseAddresses,
+    ) -> Result<GetEntityByIndexFunction, InitError> {
+        let get_entity_by_index_slot =
+            (base_addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_ENTITY_BY_INDEX_FUNCTION_OFFSET)
+                as *const *const c_void;
+
+        let get_entity_index_ptr = unsafe { std::ptr::read(get_entity_by_index_slot) };
+        if get_entity_index_ptr.is_null() {
+            return Err(InitError::MissingFunction(
+                "GetEntityByIndexFunction".to_string(),
+            ));
+        }
+        let function = unsafe {
+            std::mem::transmute::<*const c_void, GetEntityByIndexFunction>(get_entity_index_ptr)
+        };
+        Ok(function)
+    }
+
+    fn resolve_local_player_function(
+        base_addresses: &BaseAddresses,
+    ) -> Result<GetLocalPlayerFunction, InitError> {
+        let get_local_player_slot =
+            (base_addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_LOCAL_PLAYER_FUNCTION_OFFSET)
+                as *const *const c_void;
+
+        let get_local_player_ptr = unsafe { std::ptr::read(get_local_player_slot) };
+        if get_local_player_ptr.is_null() {
+            return Err(InitError::MissingFunction(
+                "GetLocalPlayerFunction".to_string(),
+            ));
+        }
+        let function = unsafe {
+            std::mem::transmute::<*const c_void, GetLocalPlayerFunction>(get_local_player_ptr)
+        };
+
+        return Ok(function);
     }
 
     fn find_base_addresses() -> Result<BaseAddresses, InitError> {

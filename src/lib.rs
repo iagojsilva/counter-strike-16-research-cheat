@@ -11,20 +11,16 @@ use crate::goldsrc_entity_types::*;
 const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
-const GET_ENTITY_BY_INDEX_FUNCTION_OFFSET: usize = 0xd4;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
 const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
 const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
-const GET_LOCAL_PLAYER_FUNCTION_OFFSET: usize = 51 * 4;
 
 static ORIGINAL_GET_RELATIVE_MOUSE_STATE: OnceLock<GetRelativeMouseStateFunction> = OnceLock::new();
 static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
 static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
 static GET_SCREEN_INFO: OnceLock<GetScreenInfoFunction> = OnceLock::new();
-static GET_ENTITY_BY_INDEX: OnceLock<GetEntityByIndexFunction> = OnceLock::new();
 static SCREEN_TRANSFORM: OnceLock<ScreenTransformFunction> = OnceLock::new();
 static FILL_RGBA: OnceLock<FillRGBAFunction> = OnceLock::new();
-static GET_LOCAL_PLAYER: OnceLock<GetLocalPlayerFunction> = OnceLock::new();
 static PLAYER_INFO_ADDRESS: OnceLock<usize> = OnceLock::new();
 static ENGINE_API: OnceLock<EngineApi> = OnceLock::new();
 
@@ -166,9 +162,7 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     let _ = get_screen_transform_function();
     let _ = get_fill_rgba_function();
     let _ = get_screen_info_function();
-    let _ = get_entity_by_index_function();
     let _ = get_player_info_array();
-    let _ = get_local_player_function();
 
     unsafe { original_function(x, y) }
 }
@@ -204,55 +198,6 @@ fn install_hud_redraw_init_hook() -> bool {
     true
 }
 
-fn get_entity_by_index_function() {
-    if GET_ENTITY_BY_INDEX.get().is_some() {
-        return;
-    }
-
-    let addresses = match find_base_addresses() {
-        Ok(base_addresses) => base_addresses,
-        Err(err) => {
-            log(&err.to_string());
-            return;
-        }
-    };
-
-    let get_entity_by_index_slot =
-        (addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_ENTITY_BY_INDEX_FUNCTION_OFFSET)
-            as *const *const c_void;
-
-    let get_entity_index_ptr = unsafe { std::ptr::read(get_entity_by_index_slot) };
-    let function = unsafe {
-        std::mem::transmute::<*const c_void, GetEntityByIndexFunction>(get_entity_index_ptr)
-    };
-
-    let _ = GET_ENTITY_BY_INDEX.set(function);
-}
-
-fn get_local_player_function() {
-    if GET_LOCAL_PLAYER.get().is_some() {
-        return;
-    }
-
-    let addresses = match find_base_addresses() {
-        Ok(base_addresses) => base_addresses,
-        Err(err) => {
-            log(&err.to_string());
-            return;
-        }
-    };
-
-    let get_local_player_slot = (addresses.hw
-        + GENGFUNCS_STRUCT_OFFSET
-        + GET_LOCAL_PLAYER_FUNCTION_OFFSET) as *const *const c_void;
-
-    let get_local_player_ptr = unsafe { std::ptr::read(get_local_player_slot) };
-    let function = unsafe {
-        std::mem::transmute::<*const c_void, GetLocalPlayerFunction>(get_local_player_ptr)
-    };
-
-    let _ = GET_LOCAL_PLAYER.set(function);
-}
 
 fn get_screen_info_function() {
     if GET_SCREEN_INFO.get().is_some() {
@@ -357,19 +302,10 @@ impl Line {
 }
 
 fn print_players_position(eng_api: &EngineApi) {
-    let get_entity_by_index = match GET_ENTITY_BY_INDEX.get() {
-        Some(function) => function,
-        None => return,
-    };
-    let get_local_player = match GET_LOCAL_PLAYER.get() {
-        Some(function) => function,
-        None => return,
-    };
-
     let clients = eng_api.max_clients();
 
     for index in 1..clients {
-        let entity = unsafe { get_entity_by_index(index) };
+        let entity = eng_api.entity_by_index(index);
         if entity.is_null() {
             log("entity is null");
             continue;
@@ -390,7 +326,7 @@ fn print_players_position(eng_api: &EngineApi) {
             continue;
         }
 
-        let local_player = unsafe { get_local_player() };
+        let local_player = eng_api.local_player();
 
         if local_player.is_null() {
             return;
