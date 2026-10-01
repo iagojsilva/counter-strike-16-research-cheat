@@ -11,7 +11,6 @@ use crate::goldsrc_entity_types::*;
 const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
-const GET_MAX_CLIENTS_FUNCTION_OFFSET: usize = 0x90;
 const GET_ENTITY_BY_INDEX_FUNCTION_OFFSET: usize = 0xd4;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
 const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
@@ -23,7 +22,6 @@ static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
 static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
 static GET_SCREEN_INFO: OnceLock<GetScreenInfoFunction> = OnceLock::new();
 static GET_ENTITY_BY_INDEX: OnceLock<GetEntityByIndexFunction> = OnceLock::new();
-static GET_MAX_CLIENTS: OnceLock<GetMaxClientsFunction> = OnceLock::new();
 static SCREEN_TRANSFORM: OnceLock<ScreenTransformFunction> = OnceLock::new();
 static FILL_RGBA: OnceLock<FillRGBAFunction> = OnceLock::new();
 static GET_LOCAL_PLAYER: OnceLock<GetLocalPlayerFunction> = OnceLock::new();
@@ -49,7 +47,6 @@ enum BaseAddressError {
 
 fn log(msg: &str) {
     let msg = msg.to_string().into_bytes();
-
     unsafe {
         libc::write(
             libc::STDERR_FILENO,
@@ -154,17 +151,21 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
         return 0;
     };
 
-    ENGINE_API.get_or_init(|| {
-        let api = EngineApi::new();
-        api.init();
-        api
-    });
+    let api = match EngineApi::new() {
+        Ok(eng_api) => eng_api,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+
+    api.init();
+    ENGINE_API.get_or_init(|| api);
 
     let _ = install_hud_redraw_init_hook();
     let _ = get_screen_transform_function();
     let _ = get_fill_rgba_function();
     let _ = get_screen_info_function();
-    let _ = get_max_clients_function();
     let _ = get_entity_by_index_function();
     let _ = get_player_info_array();
     let _ = get_local_player_function();
@@ -251,30 +252,6 @@ fn get_local_player_function() {
     };
 
     let _ = GET_LOCAL_PLAYER.set(function);
-}
-
-fn get_max_clients_function() {
-    if GET_MAX_CLIENTS.get().is_some() {
-        return;
-    }
-
-    let addresses = match find_base_addresses() {
-        Ok(base_addresses) => base_addresses,
-        Err(err) => {
-            log(&err.to_string());
-            return;
-        }
-    };
-
-    let get_max_clients_slot = (addresses.hw
-        + GENGFUNCS_STRUCT_OFFSET
-        + GET_MAX_CLIENTS_FUNCTION_OFFSET) as *const *const c_void;
-
-    let get_max_clients_ptr = unsafe { std::ptr::read(get_max_clients_slot) };
-    let function =
-        unsafe { std::mem::transmute::<*const c_void, GetMaxClientsFunction>(get_max_clients_ptr) };
-
-    let _ = GET_MAX_CLIENTS.set(function);
 }
 
 fn get_screen_info_function() {
@@ -380,10 +357,6 @@ impl Line {
 }
 
 fn print_players_position(eng_api: &EngineApi) {
-    let get_max_clients = match GET_MAX_CLIENTS.get() {
-        Some(function) => function,
-        None => return,
-    };
     let get_entity_by_index = match GET_ENTITY_BY_INDEX.get() {
         Some(function) => function,
         None => return,
@@ -393,7 +366,7 @@ fn print_players_position(eng_api: &EngineApi) {
         None => return,
     };
 
-    let clients = unsafe { get_max_clients() };
+    let clients = eng_api.max_clients();
 
     for index in 1..clients {
         let entity = unsafe { get_entity_by_index(index) };

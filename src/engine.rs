@@ -1,18 +1,100 @@
-use std::sync::OnceLock;
 use libc::{c_char, c_int, c_void};
+use std::sync::OnceLock;
 
-use crate::{goldsrc_entity_types::*};
+use thiserror::Error;
+
+use crate::goldsrc_entity_types::*;
 
 
+const GET_MAX_CLIENTS_FUNCTION_OFFSET: usize = 0x90;
+const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
+
+#[derive(Copy, Clone)]
+struct BaseAddresses {
+    hw: usize,
+}
+
+#[derive(Debug, Error)]
+pub enum BaseAddressError {
+    #[error(transparent)]
+    ReadMaps(#[from] std::io::Error),
+    #[error(transparent)]
+    ConverStringToUsize(#[from] std::num::ParseIntError),
+    #[error("spliting at - didn't return nothing")]
+    SplitNone,
+    #[error("failed to get base address: {name}")]
+    AddressNotFound { name: String },
+}
+
+fn find_base_addresses() -> Result<BaseAddresses, BaseAddressError> {
+    let maps = std::fs::read_to_string("/proc/self/maps").map_err(BaseAddressError::ReadMaps)?;
+    let mut hw_address: Option<usize> = None;
+
+    for line in maps.lines() {
+        let mut fields = line.split_whitespace();
+
+        let Some(range) = fields.next() else {
+            continue;
+        };
+
+        let _permissions = fields.next();
+        let Some(file_offset) = fields.next() else {
+            continue;
+        };
+
+        let _device = fields.next();
+        let _inode = fields.next();
+        let path = fields.next().unwrap_or("");
+
+        if file_offset == "00000000" && path.ends_with("/hw.so") {
+            let start = range.split_once('-').ok_or(BaseAddressError::SplitNone)?.0;
+            hw_address = Some(
+                usize::from_str_radix(start, 16).map_err(BaseAddressError::ConverStringToUsize)?,
+            );
+        }
+    }
+
+    let hw_address = match hw_address {
+        Some(result) => result,
+        None => {
+            return Err(BaseAddressError::AddressNotFound {
+                name: String::from("hw_address"),
+            });
+        }
+    };
+
+    let base_addresses = BaseAddresses { hw: hw_address };
+
+    return Ok(base_addresses);
+}
 
 pub struct EngineApi {
+    max_client_function: GetMaxClientsFunction
 }
 
 impl EngineApi {
-    pub fn new() -> Self {
-        EngineApi {}
+    pub fn new() -> Result<Self, BaseAddressError> {
+        let base_addresses = find_base_addresses()?;
+        Ok(Self {
+            max_client_function: Self::max_clients_function(base_addresses),
+        })
     }
     pub fn init(&self) {
-        
+    }
+
+    pub fn max_clients(&self) -> i32 {
+        unsafe { (self.max_client_function)() }
+    }
+
+    fn max_clients_function(base_addresses: BaseAddresses) -> GetMaxClientsFunction {
+        let get_max_clients_slot =
+            (base_addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_MAX_CLIENTS_FUNCTION_OFFSET)
+                as *const *const c_void;
+
+        let get_max_clients_ptr = unsafe { std::ptr::read(get_max_clients_slot) };
+        let function = unsafe {
+            std::mem::transmute::<*const c_void, GetMaxClientsFunction>(get_max_clients_ptr)
+        };
+        function
     }
 }
