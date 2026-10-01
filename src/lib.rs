@@ -8,7 +8,6 @@ use crate::engine::*;
 mod goldsrc_entity_types;
 use crate::goldsrc_entity_types::*;
 
-const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
@@ -17,7 +16,6 @@ static ORIGINAL_GET_RELATIVE_MOUSE_STATE: OnceLock<GetRelativeMouseStateFunction
 static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
 static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
 static GET_SCREEN_INFO: OnceLock<GetScreenInfoFunction> = OnceLock::new();
-static FILL_RGBA: OnceLock<FillRGBAFunction> = OnceLock::new();
 static ENGINE_API: OnceLock<EngineApi> = OnceLock::new();
 
 #[derive(Copy, Clone)]
@@ -117,7 +115,6 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     }
 
     let _ = install_hud_redraw_init_hook();
-    let _ = get_fill_rgba_function();
     let _ = get_screen_info_function();
 
     unsafe { original_function(x, y) }
@@ -178,30 +175,6 @@ fn get_screen_info_function() {
     let _ = GET_SCREEN_INFO.set(function);
 }
 
-fn get_fill_rgba_function() {
-    if FILL_RGBA.get().is_some() {
-        return;
-    }
-
-    let addresses = match find_base_addresses() {
-        Ok(base_addresses) => base_addresses,
-        Err(err) => {
-            log(&err.to_string());
-            return;
-        }
-    };
-
-    let fill_rgba_address_slot =
-        (addresses.hw + GENGFUNCS_STRUCT_OFFSET + FILL_RGBA_FUNCTION_OFFSET) as *const usize;
-
-    let fill_rgba_address = unsafe { std::ptr::read(fill_rgba_address_slot) as *const usize };
-
-    let function =
-        unsafe { std::mem::transmute::<*const usize, FillRGBAFunction>(fill_rgba_address) };
-
-    let _ = FILL_RGBA.set(function);
-}
-
 struct Line {
     x: i32,
     y: i32,
@@ -210,18 +183,12 @@ struct Line {
 }
 
 impl Line {
-    fn draw(&self) {
-        let fill_rgba = match FILL_RGBA.get() {
-            Some(function) => function,
-            None => return,
-        };
+    fn draw(&self, eng_api: &EngineApi) {
         let r = 255;
         let g = 0;
         let b = 0;
         let a = 255;
-        unsafe {
-            fill_rgba(self.x, self.y, self.w, self.h, r, g, b, a);
-        }
+        eng_api.fill_rgba(self.x, self.y, self.w, self.h, r, g, b, a);
     }
 }
 
@@ -349,10 +316,10 @@ fn print_players_position(eng_api: &EngineApi) {
                 h: thickness,
             };
 
-            Line::draw(&left_line);
-            Line::draw(&right_line);
-            Line::draw(&top_line);
-            Line::draw(&bottom_line);
+            Line::draw(&left_line, eng_api);
+            Line::draw(&right_line, eng_api);
+            Line::draw(&top_line, eng_api);
+            Line::draw(&bottom_line, eng_api);
         }
     }
 }

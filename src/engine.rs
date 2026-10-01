@@ -10,6 +10,7 @@ const GET_ENTITY_BY_INDEX_FUNCTION_OFFSET: usize = 0xd4;
 const GET_LOCAL_PLAYER_FUNCTION_OFFSET: usize = 51 * 4;
 const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
 const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
+const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 
 #[derive(Copy, Clone)]
 struct BaseAddresses {
@@ -31,6 +32,7 @@ pub struct EngineApi {
     entity_by_index_function: GetEntityByIndexFunction,
     local_player_function: GetLocalPlayerFunction,
     world_to_screen_fuction: WorldToScreenFunction,
+    fill_rgba_fuction: FillRGBAFunction,
     player_info_pointer: usize,
 }
 
@@ -42,6 +44,7 @@ impl EngineApi {
             entity_by_index_function: Self::resolve_entity_by_index_function(&base_addresses)?,
             local_player_function: Self::resolve_local_player_function(&base_addresses)?,
             world_to_screen_fuction: Self::resolve_world_to_screen_function(&base_addresses)?,
+            fill_rgba_fuction: Self::resolve_fill_rgba_function(&base_addresses)?,
             player_info_pointer: Self::resolve_player_info_array()?,
         })
     }
@@ -68,6 +71,30 @@ impl EngineApi {
 
     pub fn world_to_screen(&self, world: *const f32, screen: *mut f32) -> i32 {
         unsafe { (self.world_to_screen_fuction)(world, screen) }
+    }
+
+    pub fn fill_rgba(&self, x: i32, y: i32, w: i32, h: i32, r: i32, g: i32, b: i32, a: i32) {
+        unsafe {
+            (self.fill_rgba_fuction)(x, y, w, h, r, g, b, a);
+        }
+    }
+
+    fn resolve_fill_rgba_function(
+        base_addresses: &BaseAddresses,
+    ) -> Result<FillRGBAFunction, InitError> {
+        let fill_rgba_address_slot = (base_addresses.hw
+            + GENGFUNCS_STRUCT_OFFSET
+            + FILL_RGBA_FUNCTION_OFFSET) as *const usize;
+
+        let fill_rgba_address = unsafe { std::ptr::read(fill_rgba_address_slot) as *const usize };
+
+        if fill_rgba_address.is_null() {
+            return Err(InitError::MissingFunction(String::from("FillRGBA")));
+        }
+
+        let function =
+            unsafe { std::mem::transmute::<*const usize, FillRGBAFunction>(fill_rgba_address) };
+        Ok(function)
     }
 
     fn resolve_world_to_screen_function(
