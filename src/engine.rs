@@ -16,15 +16,9 @@ struct BaseAddresses {
 
 #[derive(Debug, Error)]
 pub enum InitError {
-    #[error(transparent)]
-    ReadMaps(#[from] std::io::Error),
-    #[error(transparent)]
-    ConverStringToUsize(#[from] std::num::ParseIntError),
-    #[error("spliting at - didn't return nothing")]
-    SplitNone,
-    #[error("failed to get base address: {name}")]
-    AddressNotFound { name: String },
-    #[error("Missing function: `{0}`")]
+    #[error("failed to get base address: {0}")]
+    AddressesParsing(String),
+    #[error("Missing function: {0}")]
     MissingFunction(String),
 }
 
@@ -111,7 +105,8 @@ impl EngineApi {
     }
 
     fn find_base_addresses() -> Result<BaseAddresses, InitError> {
-        let maps = std::fs::read_to_string("/proc/self/maps").map_err(InitError::ReadMaps)?;
+        let maps = std::fs::read_to_string("/proc/self/maps")
+            .map_err(|_| InitError::AddressesParsing(String::from("fail to read self maps")))?;
         let mut hw_address: Option<usize> = None;
 
         for line in maps.lines() {
@@ -131,18 +126,24 @@ impl EngineApi {
             let path = fields.next().unwrap_or("");
 
             if file_offset == "00000000" && path.ends_with("/hw.so") {
-                let start = range.split_once('-').ok_or(InitError::SplitNone)?.0;
-                hw_address =
-                    Some(usize::from_str_radix(start, 16).map_err(InitError::ConverStringToUsize)?);
+                let start = range
+                    .split_once('-')
+                    .ok_or(InitError::AddressesParsing(String::from(
+                        "failed to split range",
+                    )))?
+                    .0;
+                hw_address = Some(usize::from_str_radix(start, 16).map_err(|_| {
+                    InitError::AddressesParsing(String::from("failed to convert to radix"))
+                })?);
             }
         }
 
         let hw_address = match hw_address {
             Some(result) => result,
             None => {
-                return Err(InitError::AddressNotFound {
-                    name: String::from("hw_address"),
-                });
+                return Err(InitError::AddressesParsing(String::from(
+                    "address not found: hw_address",
+                )));
             }
         };
 
