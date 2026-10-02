@@ -9,13 +9,10 @@ mod goldsrc_entity_types;
 use crate::goldsrc_entity_types::*;
 
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
-const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
-const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
 
 static ORIGINAL_GET_RELATIVE_MOUSE_STATE: OnceLock<GetRelativeMouseStateFunction> = OnceLock::new();
 static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
 static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
-static GET_SCREEN_INFO: OnceLock<GetScreenInfoFunction> = OnceLock::new();
 static ENGINE_API: OnceLock<EngineApi> = OnceLock::new();
 
 #[derive(Copy, Clone)]
@@ -115,7 +112,6 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     }
 
     let _ = install_hud_redraw_init_hook();
-    let _ = get_screen_info_function();
 
     unsafe { original_function(x, y) }
 }
@@ -151,30 +147,6 @@ fn install_hud_redraw_init_hook() -> bool {
     true
 }
 
-fn get_screen_info_function() {
-    if GET_SCREEN_INFO.get().is_some() {
-        return;
-    }
-
-    let addresses = match find_base_addresses() {
-        Ok(base_addresses) => base_addresses,
-        Err(err) => {
-            log(&err.to_string());
-            return;
-        }
-    };
-
-    let get_screen_info_slot = (addresses.hw
-        + GENGFUNCS_STRUCT_OFFSET
-        + GET_SCREEN_INFO_FUNCTION_OFFSET) as *const *const c_void;
-
-    let get_screen_info_ptr = unsafe { std::ptr::read(get_screen_info_slot) };
-    let function =
-        unsafe { std::mem::transmute::<*const c_void, GetScreenInfoFunction>(get_screen_info_ptr) };
-
-    let _ = GET_SCREEN_INFO.set(function);
-}
-
 struct Line {
     x: i32,
     y: i32,
@@ -193,6 +165,10 @@ impl Line {
 }
 
 fn print_players_position(eng_api: &EngineApi) {
+    let screen_info = match eng_api.screen_info() {
+        Ok(info) => info,
+        Err(_) => return
+    };
     let clients = eng_api.max_clients();
 
     for index in 1..clients {
@@ -233,24 +209,6 @@ fn print_players_position(eng_api: &EngineApi) {
         if local_player_info.teamnumber == player_info.teamnumber {
             continue;
         }
-
-        let get_screen_info = match GET_SCREEN_INFO.get() {
-            Some(function) => function,
-            None => return,
-        };
-
-        let mut screen_info = ScreenInfo {
-            i_size: std::mem::size_of::<ScreenInfo>() as c_int,
-            i_width: 0,
-            i_height: 0,
-            i_flags: 0,
-            i_char_height: 0,
-            i_char_widths: [0; 256],
-        };
-
-        let _ = unsafe {
-            get_screen_info(&mut screen_info);
-        };
 
         let torso_up = 28.0;
         let torso_down = 36.0;

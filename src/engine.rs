@@ -1,4 +1,4 @@
-use libc::{c_char, c_void};
+use libc::{c_char, c_void, c_int};
 
 use thiserror::Error;
 
@@ -11,6 +11,7 @@ const GET_LOCAL_PLAYER_FUNCTION_OFFSET: usize = 51 * 4;
 const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
 const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
 const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
+const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
 
 #[derive(Copy, Clone)]
 struct BaseAddresses {
@@ -27,12 +28,19 @@ pub enum InitError {
     Handle(String),
 }
 
+#[derive(Debug, Error)]
+pub enum ScreenInfoError {
+    #[error("Failed to get info: {0}")]
+    Status(i32),
+}
+
 pub struct EngineApi {
     max_client_function: GetMaxClientsFunction,
     entity_by_index_function: GetEntityByIndexFunction,
     local_player_function: GetLocalPlayerFunction,
     world_to_screen_fuction: WorldToScreenFunction,
     fill_rgba_fuction: FillRGBAFunction,
+    screen_info_function: GetScreenInfoFunction,
     player_info_pointer: usize,
 }
 
@@ -46,6 +54,7 @@ impl EngineApi {
             world_to_screen_fuction: Self::resolve_world_to_screen_function(&base_addresses)?,
             fill_rgba_fuction: Self::resolve_fill_rgba_function(&base_addresses)?,
             player_info_pointer: Self::resolve_player_info_array()?,
+            screen_info_function: Self::resolve_screen_info_function(&base_addresses)?,
         })
     }
 
@@ -77,6 +86,40 @@ impl EngineApi {
         unsafe {
             (self.fill_rgba_fuction)(x, y, w, h, r, g, b, a);
         }
+    }
+
+    pub fn screen_info(&self) -> Result<ScreenInfo, ScreenInfoError> {
+        let mut screen_info = ScreenInfo {
+            i_size: std::mem::size_of::<ScreenInfo>() as c_int,
+            i_width: 0,
+            i_height: 0,
+            i_flags: 0,
+            i_char_height: 0,
+            i_char_widths: [0; 256],
+        };
+
+        let _ = unsafe {
+            (self.screen_info_function)(&mut screen_info)
+        };
+        return Ok(screen_info)
+    }
+
+    fn resolve_screen_info_function(
+        base_addresses: &BaseAddresses,
+    ) -> Result<GetScreenInfoFunction, InitError> {
+        let get_screen_info_slot =
+            (base_addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_SCREEN_INFO_FUNCTION_OFFSET)
+                as *const *const c_void;
+
+        let get_screen_info_ptr = unsafe { std::ptr::read(get_screen_info_slot) };
+        if get_screen_info_ptr.is_null() {
+            return Err(InitError::MissingFunction(String::from("GetScreenInfo")));
+        }
+        let function = unsafe {
+            std::mem::transmute::<*const c_void, GetScreenInfoFunction>(get_screen_info_ptr)
+        };
+
+        Ok(function)
     }
 
     fn resolve_fill_rgba_function(
