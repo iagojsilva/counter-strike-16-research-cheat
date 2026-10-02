@@ -51,17 +51,17 @@ pub struct EngineApi {
     fill_rgba_fuction: FillRGBAFunction,
     screen_info_function: GetScreenInfoFunction,
     player_info_pointer: usize,
+    base_addresses: BaseAddresses,
 
     pub original_hud_redraw_function: HudRedrawFunction,
     pub original_get_relative_mouse_state_function: GetRelativeMouseStateFunction,
 }
 
 impl EngineApi {
-    pub fn new(hud_redraw_hooked: HudRedrawFunction) -> Result<Self, InitError> {
+    pub fn new() -> Result<Self, InitError> {
         let base_addresses = Self::find_base_addresses()?;
         let original_hud_redraw_function = Self::resolve_original_hud_redraw_function(&base_addresses);
         let original_get_relative_mouse_state_function = Self::resolve_original_get_relative_mouse_state_function();
-        Self::install_hud_redraw_function(&base_addresses, hud_redraw_hooked);
         Ok(Self {
             max_client_function: Self::resolve_max_clients_function(&base_addresses)?,
             entity_by_index_function: Self::resolve_entity_by_index_function(&base_addresses)?,
@@ -70,6 +70,7 @@ impl EngineApi {
             fill_rgba_fuction: Self::resolve_fill_rgba_function(&base_addresses)?,
             screen_info_function: Self::resolve_screen_info_function(&base_addresses)?,
             player_info_pointer: Self::resolve_player_info_array()?,
+            base_addresses,
 
             original_hud_redraw_function: original_hud_redraw_function?,
             original_get_relative_mouse_state_function:  original_get_relative_mouse_state_function?,
@@ -252,11 +253,11 @@ impl EngineApi {
         Ok(hud_redraw_function)
     }
 
-    fn install_hud_redraw_function(
-        base_addresses: &BaseAddresses,
+    pub fn install_hud_redraw_function(
+        &self,
         hud_redraw_hooked: HudRedrawFunction,
     ) {
-        let slot = (base_addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
+        let slot = (self.base_addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
         unsafe {
             std::ptr::write(slot, hud_redraw_hooked as *const () as usize);
         }

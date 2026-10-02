@@ -21,7 +21,7 @@ fn log(msg: &str) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int) -> u32 {
-    let api = match EngineApi::new(HookedHud_Redraw) {
+    let api = match EngineApi::new() {
         Ok(api) => api,
         Err(err) => {
             log(&err.to_string());
@@ -29,7 +29,10 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
         }
     };
 
+    api.install_hud_redraw_function(HookedHud_Redraw);
+
     let result = unsafe { (api.original_get_relative_mouse_state_function)(x, y) };
+
     let _ = ENGINE_API.set(api);
     return result;
 }
