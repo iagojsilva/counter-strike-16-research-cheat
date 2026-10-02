@@ -1,6 +1,5 @@
 use libc::{c_char, c_int, c_void};
 use std::sync::OnceLock;
-use thiserror::Error;
 
 mod engine;
 use crate::engine::*;
@@ -8,29 +7,8 @@ use crate::engine::*;
 mod goldsrc_entity_types;
 use crate::goldsrc_entity_types::*;
 
-const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
-
 static ORIGINAL_GET_RELATIVE_MOUSE_STATE: OnceLock<GetRelativeMouseStateFunction> = OnceLock::new();
-static ORIGINAL_HUD_REDRAW: OnceLock<HudRedrawFunction> = OnceLock::new();
-static BASE_ADDRESSES: OnceLock<BaseAddresses> = OnceLock::new();
 static ENGINE_API: OnceLock<EngineApi> = OnceLock::new();
-
-#[derive(Copy, Clone)]
-struct BaseAddresses {
-    hw: usize,
-}
-
-#[derive(Debug, Error)]
-enum BaseAddressError {
-    #[error(transparent)]
-    ReadMaps(#[from] std::io::Error),
-    #[error(transparent)]
-    ConverStringToUsize(#[from] std::num::ParseIntError),
-    #[error("spliting at - didn't return nothing")]
-    SplitNone,
-    #[error("failed to get base address: {name}")]
-    AddressNotFound { name: String },
-}
 
 fn log(msg: &str) {
     let msg = msg.to_string().into_bytes();
@@ -43,7 +21,7 @@ fn log(msg: &str) {
     }
 }
 
-fn find_original_function() -> Option<GetRelativeMouseStateFunction> {
+fn find_original_get_relative_mouse_state_function() -> Option<GetRelativeMouseStateFunction> {
     if let Some(function) = ORIGINAL_GET_RELATIVE_MOUSE_STATE.get() {
         return Some(*function);
     }
@@ -83,7 +61,7 @@ fn find_original_function() -> Option<GetRelativeMouseStateFunction> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int) -> u32 {
-    let Some(original_function) = find_original_function() else {
+    let Some(original_function) = find_original_get_relative_mouse_state_function() else {
         // SDL permits null output pointers. Never leave movement values uninitialized.
         unsafe {
             if !x.is_null() {
@@ -97,7 +75,7 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
     };
 
     if ENGINE_API.get().is_none() {
-        let api = match EngineApi::new() {
+        let api = match EngineApi::new(HookedHud_Redraw) {
             Ok(api) => api,
             Err(err) => {
                 log(&err.to_string());
@@ -111,235 +89,15 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
         let _ = ENGINE_API.set(api);
     }
 
-    let _ = install_hud_redraw_init_hook();
-
     unsafe { original_function(x, y) }
-}
-
-fn install_hud_redraw_init_hook() -> bool {
-    if ORIGINAL_HUD_REDRAW.get().is_some() {
-        return true;
-    }
-
-    let addresses = match find_base_addresses() {
-        Ok(result) => result,
-        Err(err) => {
-            eprintln!("{err}");
-            return false;
-        }
-    };
-
-    let slot = (addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
-    let original_address = unsafe { std::ptr::read(slot) };
-    if original_address == 0 {
-        return false;
-    }
-
-    let original = unsafe { std::mem::transmute::<usize, HudRedrawFunction>(original_address) };
-
-    if ORIGINAL_HUD_REDRAW.set(original).is_err() {
-        return true;
-    }
-
-    unsafe {
-        std::ptr::write(slot, HookedHud_Redraw as *const () as usize);
-    }
-    true
-}
-
-struct Line {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-}
-
-impl Line {
-    fn draw(&self, eng_api: &EngineApi) {
-        let r = 255;
-        let g = 0;
-        let b = 0;
-        let a = 255;
-        eng_api.fill_rgba(self.x, self.y, self.w, self.h, r, g, b, a);
-    }
-}
-
-fn print_players_position(eng_api: &EngineApi) {
-    let screen_info = match eng_api.screen_info() {
-        Ok(info) => info,
-        Err(_) => return
-    };
-    let clients = eng_api.max_clients();
-
-    for index in 1..clients {
-        let entity = eng_api.entity_by_index(index);
-        if entity.is_null() {
-            log("entity is null");
-            continue;
-        }
-
-        let entity = unsafe { entity.read() };
-
-        if entity.player == 0 {
-            continue;
-        }
-
-        let player_info = match eng_api.player_info(index as usize) {
-            Some(info) => info,
-            None => return,
-        };
-
-        if player_info.dead != 0 {
-            continue;
-        }
-
-        let local_player = eng_api.local_player();
-
-        if local_player.is_null() {
-            return;
-        }
-
-        let local_player = unsafe { local_player.read() };
-
-        let local_player_info = match eng_api.player_info(local_player.index as usize) {
-            Some(info) => info,
-            None => return,
-        };
-
-        if local_player_info.teamnumber == player_info.teamnumber {
-            continue;
-        }
-
-        let torso_up = 28.0;
-        let torso_down = 36.0;
-
-        let x = entity.origin[0];
-        let y = entity.origin[1];
-        let z = entity.origin[2];
-
-        let coords_head = [x, y, z + torso_up];
-        let coords_feet = [x, y, z - torso_down];
-
-        let mut screen_head = [0.0_f32; 2];
-        let mut screen_feet = [0.0_f32; 2];
-
-        let head_behind = eng_api.world_to_screen(coords_head.as_ptr(), screen_head.as_mut_ptr());
-
-        let feet_behind = eng_api.world_to_screen(coords_feet.as_ptr(), screen_feet.as_mut_ptr());
-
-        if head_behind == 0 && feet_behind == 0 {
-            let head_x = ((screen_head[0] + 1.0) * 0.5 * screen_info.i_width as f32) as c_int;
-            let head_y = ((1.0 - screen_head[1]) * 0.5 * screen_info.i_height as f32) as c_int;
-
-            let feet_x = ((screen_feet[0] + 1.0) * 0.5 * screen_info.i_width as f32) as c_int;
-            let feet_y = ((1.0 - screen_feet[1]) * 0.5 * screen_info.i_height as f32) as c_int;
-
-            let top = head_y.min(feet_y);
-            let bottom = head_y.max(feet_y);
-
-            let box_height = bottom - top;
-            let box_width = box_height / 2;
-
-            let center_x = (head_x + feet_x) / 2;
-            let left = center_x - box_width / 2;
-            let right = center_x + box_width / 2;
-
-            let thickness = ((box_height as f32 * 0.015).round() as c_int).clamp(1, 5);
-
-            let left_line = Line {
-                x: left,
-                y: top,
-                w: thickness,
-                h: box_height,
-            };
-
-            let right_line = Line {
-                x: right - thickness,
-                y: top,
-                w: thickness,
-                h: box_height,
-            };
-
-            let top_line = Line {
-                x: left,
-                y: top,
-                w: box_width,
-                h: thickness,
-            };
-
-            let bottom_line = Line {
-                x: left,
-                y: bottom - thickness,
-                w: box_width,
-                h: thickness,
-            };
-
-            Line::draw(&left_line, eng_api);
-            Line::draw(&right_line, eng_api);
-            Line::draw(&top_line, eng_api);
-            Line::draw(&bottom_line, eng_api);
-        }
-    }
-}
-
-fn find_base_addresses() -> Result<BaseAddresses, BaseAddressError> {
-    let _ = match BASE_ADDRESSES.get().copied() {
-        Some(base_addresses) => return Ok(base_addresses),
-        None => {}
-    };
-    let maps = std::fs::read_to_string("/proc/self/maps").map_err(BaseAddressError::ReadMaps)?;
-    let mut hw_address: Option<usize> = None;
-
-    for line in maps.lines() {
-        let mut fields = line.split_whitespace();
-
-        let Some(range) = fields.next() else {
-            continue;
-        };
-
-        let _permissions = fields.next();
-        let Some(file_offset) = fields.next() else {
-            continue;
-        };
-
-        let _device = fields.next();
-        let _inode = fields.next();
-        let path = fields.next().unwrap_or("");
-
-        if file_offset == "00000000" && path.ends_with("/hw.so") {
-            let start = range.split_once('-').ok_or(BaseAddressError::SplitNone)?.0;
-            hw_address = Some(
-                usize::from_str_radix(start, 16).map_err(BaseAddressError::ConverStringToUsize)?,
-            );
-        }
-    }
-
-    let hw_address = match hw_address {
-        Some(result) => result,
-        None => {
-            return Err(BaseAddressError::AddressNotFound {
-                name: String::from("hw_address"),
-            });
-        }
-    };
-
-    let base_addresses = BaseAddresses { hw: hw_address };
-
-    let _ = BASE_ADDRESSES.set(base_addresses);
-
-    return Ok(base_addresses);
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_int {
-    let Some(original) = ORIGINAL_HUD_REDRAW.get().copied() else {
-        return 0;
-    };
-
-    let result = unsafe { original(time, intermission) };
     if let Some(eng_api) = ENGINE_API.get() {
-        print_players_position(eng_api);
+        let result = unsafe { (eng_api.original_hud_redraw_function)(time, intermission) };
+        eng_api.print_players_position();
+        return result
     }
-
-    result
+    return 0
 }

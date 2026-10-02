@@ -1,4 +1,4 @@
-use libc::{c_char, c_void, c_int};
+use libc::{c_char, c_int, c_void};
 
 use thiserror::Error;
 
@@ -12,6 +12,18 @@ const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
 const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
 const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
+const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
+
+fn log(msg: &str) {
+    let msg = msg.to_string().into_bytes();
+    unsafe {
+        libc::write(
+            libc::STDERR_FILENO,
+            msg.as_ptr().cast::<c_void>(),
+            msg.len(),
+        );
+    }
+}
 
 #[derive(Copy, Clone)]
 struct BaseAddresses {
@@ -29,10 +41,7 @@ pub enum InitError {
 }
 
 #[derive(Debug, Error)]
-pub enum ScreenInfoError {
-    #[error("Failed to get info: {0}")]
-    Status(i32),
-}
+pub enum ScreenInfoError {}
 
 pub struct EngineApi {
     max_client_function: GetMaxClientsFunction,
@@ -41,20 +50,24 @@ pub struct EngineApi {
     world_to_screen_fuction: WorldToScreenFunction,
     fill_rgba_fuction: FillRGBAFunction,
     screen_info_function: GetScreenInfoFunction,
+    pub original_hud_redraw_function: HudRedrawFunction,
     player_info_pointer: usize,
 }
 
 impl EngineApi {
-    pub fn new() -> Result<Self, InitError> {
+    pub fn new(hud_redraw_hooked: HudRedrawFunction) -> Result<Self, InitError> {
         let base_addresses = Self::find_base_addresses()?;
+        let original_hud_redraw_function = Self::resolve_hud_redraw_function(&base_addresses);
+        Self::install_hud_redraw_function(&base_addresses, hud_redraw_hooked);
         Ok(Self {
             max_client_function: Self::resolve_max_clients_function(&base_addresses)?,
             entity_by_index_function: Self::resolve_entity_by_index_function(&base_addresses)?,
             local_player_function: Self::resolve_local_player_function(&base_addresses)?,
             world_to_screen_fuction: Self::resolve_world_to_screen_function(&base_addresses)?,
             fill_rgba_fuction: Self::resolve_fill_rgba_function(&base_addresses)?,
-            player_info_pointer: Self::resolve_player_info_array()?,
             screen_info_function: Self::resolve_screen_info_function(&base_addresses)?,
+            original_hud_redraw_function: original_hud_redraw_function?,
+            player_info_pointer: Self::resolve_player_info_array()?,
         })
     }
 
@@ -98,10 +111,150 @@ impl EngineApi {
             i_char_widths: [0; 256],
         };
 
-        let _ = unsafe {
-            (self.screen_info_function)(&mut screen_info)
+        let _ = unsafe { (self.screen_info_function)(&mut screen_info) };
+        return Ok(screen_info);
+    }
+
+    pub fn print_players_position(&self) {
+        let screen_info = match self.screen_info() {
+            Ok(info) => info,
+            Err(_) => return,
         };
-        return Ok(screen_info)
+        let clients = self.max_clients();
+
+        for index in 1..clients {
+            let entity = self.entity_by_index(index);
+            if entity.is_null() {
+                log("entity is null");
+                continue;
+            }
+
+            let entity = unsafe { entity.read() };
+
+            if entity.player == 0 {
+                continue;
+            }
+
+            let player_info = match self.player_info(index as usize) {
+                Some(info) => info,
+                None => return,
+            };
+
+            if player_info.dead != 0 {
+                continue;
+            }
+
+            let local_player = self.local_player();
+
+            if local_player.is_null() {
+                return;
+            }
+
+            let local_player = unsafe { local_player.read() };
+
+            let local_player_info = match self.player_info(local_player.index as usize) {
+                Some(info) => info,
+                None => return,
+            };
+
+            if local_player_info.teamnumber == player_info.teamnumber {
+                continue;
+            }
+
+            let torso_up = 28.0;
+            let torso_down = 36.0;
+
+            let x = entity.origin[0];
+            let y = entity.origin[1];
+            let z = entity.origin[2];
+
+            let coords_head = [x, y, z + torso_up];
+            let coords_feet = [x, y, z - torso_down];
+
+            let mut screen_head = [0.0_f32; 2];
+            let mut screen_feet = [0.0_f32; 2];
+
+            let head_behind = self.world_to_screen(coords_head.as_ptr(), screen_head.as_mut_ptr());
+
+            let feet_behind = self.world_to_screen(coords_feet.as_ptr(), screen_feet.as_mut_ptr());
+
+            if head_behind == 0 && feet_behind == 0 {
+                let head_x = ((screen_head[0] + 1.0) * 0.5 * screen_info.i_width as f32) as c_int;
+                let head_y = ((1.0 - screen_head[1]) * 0.5 * screen_info.i_height as f32) as c_int;
+
+                let feet_x = ((screen_feet[0] + 1.0) * 0.5 * screen_info.i_width as f32) as c_int;
+                let feet_y = ((1.0 - screen_feet[1]) * 0.5 * screen_info.i_height as f32) as c_int;
+
+                let top = head_y.min(feet_y);
+                let bottom = head_y.max(feet_y);
+
+                let box_height = bottom - top;
+                let box_width = box_height / 2;
+
+                let center_x = (head_x + feet_x) / 2;
+                let left = center_x - box_width / 2;
+                let right = center_x + box_width / 2;
+
+                let thickness = ((box_height as f32 * 0.015).round() as c_int).clamp(1, 5);
+
+                let left_line = Line {
+                    x: left,
+                    y: top,
+                    w: thickness,
+                    h: box_height,
+                };
+
+                let right_line = Line {
+                    x: right - thickness,
+                    y: top,
+                    w: thickness,
+                    h: box_height,
+                };
+
+                let top_line = Line {
+                    x: left,
+                    y: top,
+                    w: box_width,
+                    h: thickness,
+                };
+
+                let bottom_line = Line {
+                    x: left,
+                    y: bottom - thickness,
+                    w: box_width,
+                    h: thickness,
+                };
+
+                Line::draw(&left_line, self);
+                Line::draw(&right_line, self);
+                Line::draw(&top_line, self);
+                Line::draw(&bottom_line, self);
+            }
+        }
+    }
+
+    fn resolve_hud_redraw_function(
+        base_addresses: &BaseAddresses,
+    ) -> Result<HudRedrawFunction, InitError> {
+        let slot = (base_addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
+        let original_address = unsafe { std::ptr::read(slot) };
+        if original_address == 0 {
+            return Err(InitError::MissingFunction(String::from("HudRedraw")));
+        }
+
+        let hud_redraw_function =
+            unsafe { std::mem::transmute::<usize, HudRedrawFunction>(original_address) };
+        Ok(hud_redraw_function)
+    }
+
+    fn install_hud_redraw_function(
+        base_addresses: &BaseAddresses,
+        hud_redraw_hooked: HudRedrawFunction,
+    ) {
+        let slot = (base_addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
+        unsafe {
+            std::ptr::write(slot, hud_redraw_hooked as *const () as usize);
+        }
     }
 
     fn resolve_screen_info_function(
@@ -292,5 +445,22 @@ impl EngineApi {
         let base_addresses = BaseAddresses { hw: hw_address };
 
         return Ok(base_addresses);
+    }
+}
+
+struct Line {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl Line {
+    fn draw(&self, eng_api: &EngineApi) {
+        let r = 255;
+        let g = 0;
+        let b = 0;
+        let a = 255;
+        eng_api.fill_rgba(self.x, self.y, self.w, self.h, r, g, b, a);
     }
 }
