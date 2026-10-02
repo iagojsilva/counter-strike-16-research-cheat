@@ -50,14 +50,17 @@ pub struct EngineApi {
     world_to_screen_fuction: WorldToScreenFunction,
     fill_rgba_fuction: FillRGBAFunction,
     screen_info_function: GetScreenInfoFunction,
-    pub original_hud_redraw_function: HudRedrawFunction,
     player_info_pointer: usize,
+
+    pub original_hud_redraw_function: HudRedrawFunction,
+    pub original_get_relative_mouse_state_function: GetRelativeMouseStateFunction,
 }
 
 impl EngineApi {
     pub fn new(hud_redraw_hooked: HudRedrawFunction) -> Result<Self, InitError> {
         let base_addresses = Self::find_base_addresses()?;
-        let original_hud_redraw_function = Self::resolve_hud_redraw_function(&base_addresses);
+        let original_hud_redraw_function = Self::resolve_original_hud_redraw_function(&base_addresses);
+        let original_get_relative_mouse_state_function = Self::resolve_original_get_relative_mouse_state_function();
         Self::install_hud_redraw_function(&base_addresses, hud_redraw_hooked);
         Ok(Self {
             max_client_function: Self::resolve_max_clients_function(&base_addresses)?,
@@ -66,8 +69,10 @@ impl EngineApi {
             world_to_screen_fuction: Self::resolve_world_to_screen_function(&base_addresses)?,
             fill_rgba_fuction: Self::resolve_fill_rgba_function(&base_addresses)?,
             screen_info_function: Self::resolve_screen_info_function(&base_addresses)?,
-            original_hud_redraw_function: original_hud_redraw_function?,
             player_info_pointer: Self::resolve_player_info_array()?,
+
+            original_hud_redraw_function: original_hud_redraw_function?,
+            original_get_relative_mouse_state_function:  original_get_relative_mouse_state_function?,
         })
     }
 
@@ -233,7 +238,7 @@ impl EngineApi {
         }
     }
 
-    fn resolve_hud_redraw_function(
+    fn resolve_original_hud_redraw_function(
         base_addresses: &BaseAddresses,
     ) -> Result<HudRedrawFunction, InitError> {
         let slot = (base_addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
@@ -255,6 +260,41 @@ impl EngineApi {
         unsafe {
             std::ptr::write(slot, hud_redraw_hooked as *const () as usize);
         }
+    }
+
+    fn resolve_original_get_relative_mouse_state_function()
+    -> Result<GetRelativeMouseStateFunction, InitError> {
+        // Resolve the already-loaded SDL library independently of the installation directory.
+        const SDL_PATH: &[u8] = b"libSDL2-2.0.so.0\0";
+
+        let handle = unsafe {
+            libc::dlopen(
+                SDL_PATH.as_ptr().cast::<c_char>(),
+                libc::RTLD_NOW | libc::RTLD_NOLOAD,
+            )
+        };
+
+        if handle.is_null() {
+            return Err(InitError::Handle(String::from("libSDL2-2.0.so.0")));
+        }
+
+        let symbol = unsafe {
+            libc::dlsym(
+                handle,
+                b"SDL_GetRelativeMouseState\0".as_ptr().cast::<c_char>(),
+            )
+        };
+
+        if symbol.is_null() {
+            return Err(InitError::MissingFunction(String::from(
+                "GetRelativeMouseState",
+            )));
+        }
+
+        let function =
+            unsafe { std::mem::transmute::<*mut c_void, GetRelativeMouseStateFunction>(symbol) };
+
+        Ok(function)
     }
 
     fn resolve_screen_info_function(
