@@ -14,17 +14,6 @@ const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
 
-fn log(msg: &str) {
-    let msg = msg.to_string().into_bytes();
-    unsafe {
-        libc::write(
-            libc::STDERR_FILENO,
-            msg.as_ptr().cast::<c_void>(),
-            msg.len(),
-        );
-    }
-}
-
 #[derive(Copy, Clone)]
 struct BaseAddresses {
     hw: usize,
@@ -41,7 +30,25 @@ pub enum InitError {
 }
 
 #[derive(Debug, Error)]
-pub enum ScreenInfoError {}
+pub enum ScreenInfoError {
+    #[error("engine rejected the screen-info query (status {0})")]
+    QueryFailed(i32),
+    #[error("invalid screen dimensions: {width} x {height}")]
+    InvalidDimensions { width: i32, height: i32 },
+}
+
+pub struct LocalPlayerInfo {
+    pub index: i32,
+    team: i16,
+}
+
+pub struct ScreenPosition {
+    pub x: f32,
+    pub y: f32,
+}
+
+// Existing metadata layout supports indices 0..65; player slots start at 1.
+const MAX_PLAYER_INDEX: i32 = 64;
 
 pub struct PlayerDrawingInfo {
     pub x: f32,
@@ -54,35 +61,31 @@ pub struct EngineApi {
     max_client_function: GetMaxClientsFunction,
     entity_by_index_function: GetEntityByIndexFunction,
     local_player_function: GetLocalPlayerFunction,
-    world_to_screen_fuction: WorldToScreenFunction,
-    fill_rgba_fuction: FillRGBAFunction,
+    world_to_screen_function: WorldToScreenFunction,
+    fill_rgba_function: FillRGBAFunction,
     screen_info_function: GetScreenInfoFunction,
     player_info_pointer: usize,
     base_addresses: BaseAddresses,
 
     pub original_hud_redraw_function: HudRedrawFunction,
-    pub original_get_relative_mouse_state_function: GetRelativeMouseStateFunction,
 }
 
 impl EngineApi {
     pub fn new() -> Result<Self, InitError> {
         let base_addresses = Self::find_base_addresses()?;
         let original_hud_redraw_function =
-            Self::resolve_original_hud_redraw_function(&base_addresses);
-        let original_get_relative_mouse_state_function =
-            Self::resolve_original_get_relative_mouse_state_function();
+            Self::resolve_original_hud_redraw_function(&base_addresses)?;
         Ok(Self {
             max_client_function: Self::resolve_max_clients_function(&base_addresses)?,
             entity_by_index_function: Self::resolve_entity_by_index_function(&base_addresses)?,
             local_player_function: Self::resolve_local_player_function(&base_addresses)?,
-            world_to_screen_fuction: Self::resolve_world_to_screen_function(&base_addresses)?,
-            fill_rgba_fuction: Self::resolve_fill_rgba_function(&base_addresses)?,
+            world_to_screen_function: Self::resolve_world_to_screen_function(&base_addresses)?,
+            fill_rgba_function: Self::resolve_fill_rgba_function(&base_addresses)?,
             screen_info_function: Self::resolve_screen_info_function(&base_addresses)?,
             player_info_pointer: Self::resolve_player_info_array()?,
             base_addresses,
 
-            original_hud_redraw_function: original_hud_redraw_function?,
-            original_get_relative_mouse_state_function: original_get_relative_mouse_state_function?,
+            original_hud_redraw_function,
         })
     }
 
@@ -106,13 +109,29 @@ impl EngineApi {
         Some(unsafe { std::ptr::read_volatile(array.add(index)) })
     }
 
-    pub fn world_to_screen(&self, world: *const f32, screen: *mut f32) -> i32 {
-        unsafe { (self.world_to_screen_fuction)(world, screen) }
+    pub fn world_to_screen(&self, world: [f32; 3]) -> Option<ScreenPosition> {
+        if !world.iter().all(|value| value.is_finite()) {
+            return None;
+        }
+        let mut screen = [0.0_f32; 2];
+        // SAFETY: the supported hw.so ScreenTransform reads three input floats
+        // and writes two output floats (verified by disassembly). Both buffers
+        // live through the call. Runtime restricts calls to the engine thread.
+        let status =
+            unsafe { (self.world_to_screen_function)(world.as_ptr(), screen.as_mut_ptr()) };
+        if status != 0 || !screen.iter().all(|value| value.is_finite()) {
+            return None;
+        }
+        Some(ScreenPosition {
+            x: screen[0],
+            y: screen[1],
+        })
     }
 
+    #[allow(clippy::too_many_arguments)] // Mirrors the engine drawing primitive.
     pub fn fill_rgba(&self, x: i32, y: i32, w: i32, h: i32, r: i32, g: i32, b: i32, a: i32) {
         unsafe {
-            (self.fill_rgba_fuction)(x, y, w, h, r, g, b, a);
+            (self.fill_rgba_function)(x, y, w, h, r, g, b, a);
         }
     }
 
@@ -126,51 +145,68 @@ impl EngineApi {
             i_char_widths: [0; 256],
         };
 
-        let _ = unsafe { (self.screen_info_function)(&mut screen_info) };
-        return Ok(screen_info);
+        // SAFETY: initialized writable storage has the supported SCREENINFO
+        // layout and size and lives through the synchronous engine call.
+        let status = unsafe { (self.screen_info_function)(&mut screen_info) };
+        validate_screen_info(&screen_info, status)?;
+        Ok(screen_info)
     }
 
-    pub fn players_drawing_info(&self, index: i32) -> Option<PlayerDrawingInfo> {
+    pub fn local_player_info(&self) -> Option<LocalPlayerInfo> {
+        let local = self.local_player();
+        if local.is_null() {
+            return None;
+        }
+        // SAFETY: the HUD callback supplies a stable engine entity of the
+        // supported layout. Read only the field needed, without retaining a reference.
+        let index = unsafe { std::ptr::addr_of!((*local).index).read() };
+        if !(1..=MAX_PLAYER_INDEX).contains(&index) {
+            return None;
+        }
+        let info = self.player_info(index as usize)?;
+        Some(LocalPlayerInfo {
+            index,
+            team: info.teamnumber,
+        })
+    }
+
+    pub fn player_indices(&self) -> Option<std::ops::RangeInclusive<i32>> {
+        player_indices(self.max_clients())
+    }
+
+    pub fn players_drawing_info(
+        &self,
+        index: i32,
+        local: &LocalPlayerInfo,
+    ) -> Option<PlayerDrawingInfo> {
+        if !(1..=MAX_PLAYER_INDEX).contains(&index) || index == local.index {
+            return None;
+        }
         let entity = self.entity_by_index(index);
         if entity.is_null() {
-            log("entity is null");
             return None;
         }
-
-        let entity = unsafe { entity.read() };
-
-        if entity.player == 0 {
-            return None;
-        }
-
-        let player_info = match self.player_info(index as usize) {
-            Some(info) => info,
-            None => return None,
+        // SAFETY: the engine owns this live entity during the HUD callback.
+        // Copy only initialized scalar fields; no Rust reference crosses FFI calls.
+        let (player, origin) = unsafe {
+            (
+                std::ptr::addr_of!((*entity).player).read(),
+                std::ptr::addr_of!((*entity).origin).read(),
+            )
         };
-
-        if player_info.dead != 0 {
+        if player == 0 {
             return None;
         }
-
-        let local_player = self.local_player();
-
-        if local_player.is_null() {
+        let info = self.player_info(index as usize)?;
+        if info.dead != 0 {
             return None;
         }
-
-        let local_player = unsafe { local_player.read() };
-
-        let local_player_info = match self.player_info(local_player.index as usize) {
-            Some(info) => info,
-            None => return None,
-        };
-
-        return Some(PlayerDrawingInfo {
-            x: entity.origin[0],
-            y: entity.origin[1],
-            z: entity.origin[2],
-            is_enemy: local_player_info.teamnumber != player_info.teamnumber,
-        });
+        Some(PlayerDrawingInfo {
+            x: origin[0],
+            y: origin[1],
+            z: origin[2],
+            is_enemy: local.team != info.teamnumber,
+        })
     }
 
     fn resolve_original_hud_redraw_function(
@@ -187,14 +223,19 @@ impl EngineApi {
         Ok(hud_redraw_function)
     }
 
-    pub fn install_hud_redraw_function(&self, hud_redraw_hooked: HudRedrawFunction) {
+    /// # Safety
+    /// Call once after publishing the runtime, on the engine thread while
+    /// no other thread reads or writes the callback slot. The engine module
+    /// and hook library must stay loaded for the remaining process lifetime.
+    pub unsafe fn install_hud_redraw_function(&self, hud_redraw_hooked: HudRedrawFunction) {
         let slot = (self.base_addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
+        // SAFETY: caller guarantees exclusive access to the validated writable slot.
         unsafe {
             std::ptr::write(slot, hud_redraw_hooked as *const () as usize);
         }
     }
 
-    fn resolve_original_get_relative_mouse_state_function()
+    pub(crate) fn resolve_original_get_relative_mouse_state_function()
     -> Result<GetRelativeMouseStateFunction, InitError> {
         // Resolve the already-loaded SDL library independently of the installation directory.
         const SDL_PATH: &[u8] = b"libSDL2-2.0.so.0\0";
@@ -210,14 +251,13 @@ impl EngineApi {
             return Err(InitError::Handle(String::from("libSDL2-2.0.so.0")));
         }
 
-        let symbol = unsafe {
-            libc::dlsym(
-                handle,
-                b"SDL_GetRelativeMouseState\0".as_ptr().cast::<c_char>(),
-            )
-        };
+        let symbol = unsafe { libc::dlsym(handle, c"SDL_GetRelativeMouseState".as_ptr()) };
 
         if symbol.is_null() {
+            // SAFETY: balance this successful dlopen when symbol lookup fails.
+            unsafe {
+                libc::dlclose(handle);
+            }
             return Err(InitError::MissingFunction(String::from(
                 "GetRelativeMouseState",
             )));
@@ -273,6 +313,10 @@ impl EngineApi {
             + P_TRI_API_STRUCT_OFFSET) as *const *const c_void;
         let p_tri_api = unsafe { std::ptr::read(p_tri_api_address) };
 
+        if p_tri_api.is_null() {
+            return Err(InitError::MissingFunction(String::from("p_tri_api")));
+        }
+
         let world_to_screen_address =
             (p_tri_api as usize + WORLD_TO_SCREEN_OFFSET) as *const *const c_void;
         let function_address = unsafe { std::ptr::read(world_to_screen_address) };
@@ -307,6 +351,10 @@ impl EngineApi {
         let symbol = unsafe { libc::dlsym(handle, SYMBOL_NAME.as_ptr().cast::<c_char>()) };
 
         if symbol.is_null() {
+            // SAFETY: balance this successful dlopen when symbol lookup fails.
+            unsafe {
+                libc::dlclose(handle);
+            }
             return Err(InitError::MissingFunction(String::from(
                 "player info pointer",
             )));
@@ -368,7 +416,7 @@ impl EngineApi {
             std::mem::transmute::<*const c_void, GetLocalPlayerFunction>(get_local_player_ptr)
         };
 
-        return Ok(function);
+        Ok(function)
     }
 
     fn find_base_addresses() -> Result<BaseAddresses, InitError> {
@@ -416,6 +464,60 @@ impl EngineApi {
 
         let base_addresses = BaseAddresses { hw: hw_address };
 
-        return Ok(base_addresses);
+        Ok(base_addresses)
+    }
+}
+
+fn player_indices(count: i32) -> Option<std::ops::RangeInclusive<i32>> {
+    (1..=MAX_PLAYER_INDEX).contains(&count).then_some(1..=count)
+}
+
+fn validate_screen_info(info: &ScreenInfo, status: i32) -> Result<(), ScreenInfoError> {
+    // Local hw.so hudGetScreenInfo returns sizeof(SCREENINFO), not boolean 1.
+    if status != std::mem::size_of::<ScreenInfo>() as i32 {
+        return Err(ScreenInfoError::QueryFailed(status));
+    }
+    if info.i_width <= 0 || info.i_height <= 0 {
+        return Err(ScreenInfoError::InvalidDimensions {
+            width: info.i_width,
+            height: info.i_height,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_range_includes_last_slot_and_rejects_invalid_counts() {
+        assert_eq!(player_indices(1).unwrap().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(player_indices(32).unwrap().last(), Some(32));
+        for count in [-1, 0, 65, i32::MAX] {
+            assert!(player_indices(count).is_none());
+        }
+    }
+
+    #[test]
+    fn screen_query_requires_success_and_positive_dimensions() {
+        let mut info = ScreenInfo {
+            i_size: std::mem::size_of::<ScreenInfo>() as i32,
+            i_width: 1920,
+            i_height: 1080,
+            i_flags: 0,
+            i_char_height: 0,
+            i_char_widths: [0; 256],
+        };
+        assert!(validate_screen_info(&info, info.i_size).is_ok());
+        assert!(matches!(
+            validate_screen_info(&info, 0),
+            Err(ScreenInfoError::QueryFailed(0))
+        ));
+        info.i_width = 0;
+        assert!(matches!(
+            validate_screen_info(&info, info.i_size),
+            Err(ScreenInfoError::InvalidDimensions { .. })
+        ));
     }
 }

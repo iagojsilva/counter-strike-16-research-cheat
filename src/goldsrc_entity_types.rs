@@ -219,5 +219,4 @@ pub struct ExtraPlayerInfo {
 
 const _: () = assert!(std::mem::size_of::<ExtraPlayerInfo>() == 104);
 
-pub type GetLocalPlayerFunction =
-    unsafe extern "C" fn() -> *mut ClEntity;
+pub type GetLocalPlayerFunction = unsafe extern "C" fn() -> *mut ClEntity;
