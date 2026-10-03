@@ -43,6 +43,13 @@ pub enum InitError {
 #[derive(Debug, Error)]
 pub enum ScreenInfoError {}
 
+pub struct PlayerDrawingInfo {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub is_enemy: bool,
+}
+
 pub struct EngineApi {
     max_client_function: GetMaxClientsFunction,
     entity_by_index_function: GetEntityByIndexFunction,
@@ -60,8 +67,10 @@ pub struct EngineApi {
 impl EngineApi {
     pub fn new() -> Result<Self, InitError> {
         let base_addresses = Self::find_base_addresses()?;
-        let original_hud_redraw_function = Self::resolve_original_hud_redraw_function(&base_addresses);
-        let original_get_relative_mouse_state_function = Self::resolve_original_get_relative_mouse_state_function();
+        let original_hud_redraw_function =
+            Self::resolve_original_hud_redraw_function(&base_addresses);
+        let original_get_relative_mouse_state_function =
+            Self::resolve_original_get_relative_mouse_state_function();
         Ok(Self {
             max_client_function: Self::resolve_max_clients_function(&base_addresses)?,
             entity_by_index_function: Self::resolve_entity_by_index_function(&base_addresses)?,
@@ -73,7 +82,7 @@ impl EngineApi {
             base_addresses,
 
             original_hud_redraw_function: original_hud_redraw_function?,
-            original_get_relative_mouse_state_function:  original_get_relative_mouse_state_function?,
+            original_get_relative_mouse_state_function: original_get_relative_mouse_state_function?,
         })
     }
 
@@ -121,122 +130,47 @@ impl EngineApi {
         return Ok(screen_info);
     }
 
-    pub fn print_players_position(&self) {
-        let screen_info = match self.screen_info() {
-            Ok(info) => info,
-            Err(_) => return,
-        };
-        let clients = self.max_clients();
-
-        for index in 1..clients {
-            let entity = self.entity_by_index(index);
-            if entity.is_null() {
-                log("entity is null");
-                continue;
-            }
-
-            let entity = unsafe { entity.read() };
-
-            if entity.player == 0 {
-                continue;
-            }
-
-            let player_info = match self.player_info(index as usize) {
-                Some(info) => info,
-                None => return,
-            };
-
-            if player_info.dead != 0 {
-                continue;
-            }
-
-            let local_player = self.local_player();
-
-            if local_player.is_null() {
-                return;
-            }
-
-            let local_player = unsafe { local_player.read() };
-
-            let local_player_info = match self.player_info(local_player.index as usize) {
-                Some(info) => info,
-                None => return,
-            };
-
-            if local_player_info.teamnumber == player_info.teamnumber {
-                continue;
-            }
-
-            let torso_up = 28.0;
-            let torso_down = 36.0;
-
-            let x = entity.origin[0];
-            let y = entity.origin[1];
-            let z = entity.origin[2];
-
-            let coords_head = [x, y, z + torso_up];
-            let coords_feet = [x, y, z - torso_down];
-
-            let mut screen_head = [0.0_f32; 2];
-            let mut screen_feet = [0.0_f32; 2];
-
-            let head_behind = self.world_to_screen(coords_head.as_ptr(), screen_head.as_mut_ptr());
-
-            let feet_behind = self.world_to_screen(coords_feet.as_ptr(), screen_feet.as_mut_ptr());
-
-            if head_behind == 0 && feet_behind == 0 {
-                let head_x = ((screen_head[0] + 1.0) * 0.5 * screen_info.i_width as f32) as c_int;
-                let head_y = ((1.0 - screen_head[1]) * 0.5 * screen_info.i_height as f32) as c_int;
-
-                let feet_x = ((screen_feet[0] + 1.0) * 0.5 * screen_info.i_width as f32) as c_int;
-                let feet_y = ((1.0 - screen_feet[1]) * 0.5 * screen_info.i_height as f32) as c_int;
-
-                let top = head_y.min(feet_y);
-                let bottom = head_y.max(feet_y);
-
-                let box_height = bottom - top;
-                let box_width = box_height / 2;
-
-                let center_x = (head_x + feet_x) / 2;
-                let left = center_x - box_width / 2;
-                let right = center_x + box_width / 2;
-
-                let thickness = ((box_height as f32 * 0.015).round() as c_int).clamp(1, 5);
-
-                let left_line = Line {
-                    x: left,
-                    y: top,
-                    w: thickness,
-                    h: box_height,
-                };
-
-                let right_line = Line {
-                    x: right - thickness,
-                    y: top,
-                    w: thickness,
-                    h: box_height,
-                };
-
-                let top_line = Line {
-                    x: left,
-                    y: top,
-                    w: box_width,
-                    h: thickness,
-                };
-
-                let bottom_line = Line {
-                    x: left,
-                    y: bottom - thickness,
-                    w: box_width,
-                    h: thickness,
-                };
-
-                Line::draw(&left_line, self);
-                Line::draw(&right_line, self);
-                Line::draw(&top_line, self);
-                Line::draw(&bottom_line, self);
-            }
+    pub fn players_drawing_info(&self, index: i32) -> Option<PlayerDrawingInfo> {
+        let entity = self.entity_by_index(index);
+        if entity.is_null() {
+            log("entity is null");
+            return None;
         }
+
+        let entity = unsafe { entity.read() };
+
+        if entity.player == 0 {
+            return None;
+        }
+
+        let player_info = match self.player_info(index as usize) {
+            Some(info) => info,
+            None => return None,
+        };
+
+        if player_info.dead != 0 {
+            return None;
+        }
+
+        let local_player = self.local_player();
+
+        if local_player.is_null() {
+            return None;
+        }
+
+        let local_player = unsafe { local_player.read() };
+
+        let local_player_info = match self.player_info(local_player.index as usize) {
+            Some(info) => info,
+            None => return None,
+        };
+
+        return Some(PlayerDrawingInfo {
+            x: entity.origin[0],
+            y: entity.origin[1],
+            z: entity.origin[2],
+            is_enemy: local_player_info.teamnumber != player_info.teamnumber,
+        });
     }
 
     fn resolve_original_hud_redraw_function(
@@ -253,10 +187,7 @@ impl EngineApi {
         Ok(hud_redraw_function)
     }
 
-    pub fn install_hud_redraw_function(
-        &self,
-        hud_redraw_hooked: HudRedrawFunction,
-    ) {
+    pub fn install_hud_redraw_function(&self, hud_redraw_hooked: HudRedrawFunction) {
         let slot = (self.base_addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
         unsafe {
             std::ptr::write(slot, hud_redraw_hooked as *const () as usize);
@@ -486,22 +417,5 @@ impl EngineApi {
         let base_addresses = BaseAddresses { hw: hw_address };
 
         return Ok(base_addresses);
-    }
-}
-
-struct Line {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-}
-
-impl Line {
-    fn draw(&self, eng_api: &EngineApi) {
-        let r = 255;
-        let g = 0;
-        let b = 0;
-        let a = 255;
-        eng_api.fill_rgba(self.x, self.y, self.w, self.h, r, g, b, a);
     }
 }
