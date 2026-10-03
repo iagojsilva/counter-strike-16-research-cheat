@@ -1,8 +1,8 @@
 use libc::c_int;
-use std::sync::{
+use std::{ffi::c_char, sync::{
     OnceLock,
     atomic::{AtomicBool, Ordering},
-};
+}};
 
 use crate::{goldsrc_entity_types::GetRelativeMouseStateFunction, runtime::Runtime};
 
@@ -78,7 +78,7 @@ pub unsafe extern "C" fn SDL_GetRelativeMouseState(x: *mut c_int, y: *mut c_int)
                         // SAFETY: SDL entry contract supplies the quiescent engine
                         // thread; all callback dependencies have now been published.
                         unsafe {
-                            runtime.install_hook(HookedHud_Redraw);
+                            runtime.install_hooks(HookedHud_Redraw, HookedHud_Key_Event);
                         }
                     }
                 }
@@ -110,6 +110,17 @@ pub unsafe extern "C" fn HookedHud_Redraw(time: f32, intermission: c_int) -> c_i
     match RUNTIME.get() {
         // SAFETY: forwarded engine callback contract; no lock is held over FFI.
         Some(runtime) => unsafe { runtime.redraw(time, intermission) },
+        None => 0,
+    }
+}
+
+/// # Safety
+/// Invoked by the supported engine during HUD key event, with valid engine state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn HookedHud_Key_Event(down: c_int, keynum: c_int, current_binding: *const c_char) -> c_int {
+    match RUNTIME.get() {
+        // SAFETY: forwarded engine callback contract; no lock is held over FFI.
+        Some(runtime) => unsafe { runtime.key_event(down, keynum, current_binding) },
         None => 0,
     }
 }

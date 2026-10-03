@@ -4,6 +4,8 @@ use libc::{c_float, c_int, c_short, c_uchar, c_uint};
 
 pub type GetRelativeMouseStateFunction = unsafe extern "C" fn(*mut c_int, *mut c_int) -> u32;
 pub type HudRedrawFunction = unsafe extern "C" fn(f32, c_int) -> c_int;
+pub type HudKeyEventFunction =
+    unsafe extern "C" fn(c_int, c_int, *const c_char) -> c_int;
 
 #[repr(C)]
 pub struct ScreenInfo {

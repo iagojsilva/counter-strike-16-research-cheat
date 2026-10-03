@@ -13,10 +13,12 @@ const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
 const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
 const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
+const HUD_KEY_EVENT_SLOT_OFFSET: usize = 0x00f200a8;
 
 #[derive(Copy, Clone)]
 struct BaseAddresses {
     hw: usize,
+    client: usize,
 }
 
 #[derive(Debug, Error)]
@@ -68,6 +70,7 @@ pub struct EngineApi {
     base_addresses: BaseAddresses,
 
     pub original_hud_redraw_function: HudRedrawFunction,
+    pub original_hud_key_event_function: HudKeyEventFunction,
 }
 
 impl EngineApi {
@@ -75,6 +78,8 @@ impl EngineApi {
         let base_addresses = Self::find_base_addresses()?;
         let original_hud_redraw_function =
             Self::resolve_original_hud_redraw_function(&base_addresses)?;
+        let original_hud_key_event_function =
+            Self::resolve_original_hud_key_event_function(&base_addresses)?;
         Ok(Self {
             max_client_function: Self::resolve_max_clients_function(&base_addresses)?,
             entity_by_index_function: Self::resolve_entity_by_index_function(&base_addresses)?,
@@ -86,6 +91,7 @@ impl EngineApi {
             base_addresses,
 
             original_hud_redraw_function,
+            original_hud_key_event_function,
         })
     }
 
@@ -209,6 +215,23 @@ impl EngineApi {
         })
     }
 
+    fn resolve_original_hud_key_event_function(
+        base_addresses: &BaseAddresses,
+    ) -> Result<HudKeyEventFunction, InitError> {
+        let slot = (base_addresses.hw + HUD_KEY_EVENT_SLOT_OFFSET) as *mut usize;
+        let original_address = unsafe { std::ptr::read(slot) };
+        if original_address == 0 {
+            return Err(InitError::MissingFunction(String::from("HudKeyEvent")));
+        }
+
+        eprintln!("before transmuting original key event function");
+
+        let hud_key_event_function =
+            unsafe { std::mem::transmute::<usize, HudKeyEventFunction>(original_address) };
+        eprintln!("after transmuting original key event function");
+        Ok(hud_key_event_function)
+    }
+
     fn resolve_original_hud_redraw_function(
         base_addresses: &BaseAddresses,
     ) -> Result<HudRedrawFunction, InitError> {
@@ -233,6 +256,21 @@ impl EngineApi {
         unsafe {
             std::ptr::write(slot, hud_redraw_hooked as *const () as usize);
         }
+    }
+
+    /// # Safety
+    /// Call once after publishing the runtime, on the engine thread while
+    /// no other thread reads or writes the callback slot. The engine module
+    /// and hook library must stay loaded for the remaining process lifetime.
+    pub unsafe fn install_hud_key_event_function(&self, hud_key_event_hooked: HudKeyEventFunction) {
+        eprintln!("before installing original key event function");
+
+        let slot = (self.base_addresses.hw + HUD_KEY_EVENT_SLOT_OFFSET) as *mut usize;
+        // SAFETY: caller guarantees exclusive access to the validated writable slot.
+        unsafe {
+            std::ptr::write(slot, hud_key_event_hooked as *const () as usize);
+        }
+        eprintln!("after installing original key event function");
     }
 
     pub(crate) fn resolve_original_get_relative_mouse_state_function()
@@ -423,6 +461,7 @@ impl EngineApi {
         let maps = std::fs::read_to_string("/proc/self/maps")
             .map_err(|_| InitError::AddressesParsing(String::from("fail to read self maps")))?;
         let mut hw_address: Option<usize> = None;
+        let mut client_address: Option<usize> = None;
 
         for line in maps.lines() {
             let mut fields = line.split_whitespace();
@@ -451,6 +490,17 @@ impl EngineApi {
                     InitError::AddressesParsing(String::from("failed to convert to radix"))
                 })?);
             }
+            if file_offset == "00000000" && path.ends_with("/client.so") {
+                let start = range
+                    .split_once('-')
+                    .ok_or(InitError::AddressesParsing(String::from(
+                        "failed to split range",
+                    )))?
+                    .0;
+                client_address = Some(usize::from_str_radix(start, 16).map_err(|_| {
+                    InitError::AddressesParsing(String::from("failed to convert to radix"))
+                })?);
+            }
         }
 
         let hw_address = match hw_address {
@@ -462,7 +512,18 @@ impl EngineApi {
             }
         };
 
-        let base_addresses = BaseAddresses { hw: hw_address };
+        let client_address = match client_address {
+            Some(result) => result,
+            None => {
+                return Err(InitError::AddressesParsing(String::from(
+                    "address not found: hw_address",
+                )));
+            }
+        };
+
+        eprintln!("client base address: {:#x}", client_address);
+
+        let base_addresses = BaseAddresses { hw: hw_address, client: client_address };
 
         Ok(base_addresses)
     }
