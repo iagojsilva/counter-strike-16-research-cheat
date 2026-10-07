@@ -12,8 +12,7 @@ const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
 const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
 const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
-const HUD_VID_REDRAW_SLOT_OFFSET: usize = 0x00f2002c;
-const HUD_KEY_EVENT_SLOT_OFFSET: usize = 0x00f200a8;
+const G_LAST_FOV_SLOT_OFFSET: usize = 0x002332a0;
 
 #[derive(Copy, Clone)]
 struct BaseAddresses {
@@ -230,6 +229,13 @@ impl EngineApi {
             unsafe { std::mem::transmute::<usize, HudKeyEventFunction>(original_address) };
         eprintln!("after transmuting original key event function");
         Ok(hud_key_event_function)
+    }
+
+    pub unsafe fn write_last_fov(&self, pov: f32) {
+        let last_fov_pointer = (self.base_addresses.client + G_LAST_FOV_SLOT_OFFSET) as *mut f32;
+        unsafe {
+            std::ptr::write_volatile(last_fov_pointer, pov);
+        }
     }
 
     fn resolve_original_hud_redraw_function(

@@ -1,10 +1,13 @@
-use std::thread::{self, ThreadId};
+use std::{sync::atomic::{AtomicBool, Ordering}, thread::{self, ThreadId}};
 
 use crate::{
     engine::EngineApi,
     goldsrc_entity_types::{HudKeyEventFunction, HudRedrawFunction},
     overlay::Overlay,
 };
+
+const TOGGLE_ZOOM_KEY: i32 = 242;
+static CUSTOM_ZOOM_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub struct Runtime {
     overlay: Overlay,
@@ -63,6 +66,7 @@ impl Runtime {
         if thread::current().id() == self.engine_thread {
             self.key_event_intercept(down, keynum, current_binding);
         }
+
         result
     }
 
@@ -70,6 +74,15 @@ impl Runtime {
         self.overlay.draw_players(&self.engine);
     }
     fn key_event_intercept(&self, down: i32, keynum: i32, _: *const libc::c_char) {
-        eprintln!("down: {down}, keynum: {keynum}")
+        eprintln!("down: {down}, keynum: {keynum}");
+        if down == 1 && keynum == TOGGLE_ZOOM_KEY {
+            if CUSTOM_ZOOM_ENABLED.load(Ordering::Relaxed) {
+                unsafe { self.engine.write_last_fov(90.0) };
+                CUSTOM_ZOOM_ENABLED.store(false, Ordering::Relaxed);
+            } else {
+                unsafe { self.engine.write_last_fov(20.0) };
+                CUSTOM_ZOOM_ENABLED.store(true, Ordering::Relaxed);
+            }
+        }
     }
 }
