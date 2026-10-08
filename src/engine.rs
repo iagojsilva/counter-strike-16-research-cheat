@@ -4,14 +4,18 @@ use thiserror::Error;
 
 use crate::goldsrc_entity_types::*;
 
-const GET_MAX_CLIENTS_FUNCTION_OFFSET: usize = 0x90;
 const GENGFUNCS_STRUCT_OFFSET: usize = 0x00958260;
+const GET_MAX_CLIENTS_FUNCTION_OFFSET: usize = 0x90;
 const GET_ENTITY_BY_INDEX_FUNCTION_OFFSET: usize = 0xd4;
 const GET_LOCAL_PLAYER_FUNCTION_OFFSET: usize = 51 * 4;
 const P_TRI_API_STRUCT_OFFSET: usize = 0x148;
 const WORLD_TO_SCREEN_OFFSET: usize = 0x30;
 const FILL_RGBA_FUNCTION_OFFSET: usize = 0x04 * 11;
 const GET_SCREEN_INFO_FUNCTION_OFFSET: usize = 0x30;
+
+const CL_FUNCS_STRUCT_OFFSET: usize = 0xf20020;
+const HUD_REDRAW_SLOT_OFFSET: usize = 0x04 * 3;
+const HUD_KEY_EVENT_SLOT_OFFSET: usize = 0x04 * 34;
 const G_LAST_FOV_SLOT_OFFSET: usize = 0x002332a0;
 
 #[derive(Copy, Clone)]
@@ -217,7 +221,8 @@ impl EngineApi {
     fn resolve_original_hud_key_event_function(
         base_addresses: &BaseAddresses,
     ) -> Result<HudKeyEventFunction, InitError> {
-        let slot = (base_addresses.hw + HUD_KEY_EVENT_SLOT_OFFSET) as *mut usize;
+        let slot =
+            (base_addresses.hw + derive_from_cl_funcs(HUD_KEY_EVENT_SLOT_OFFSET)) as *mut usize;
         let original_address = unsafe { std::ptr::read(slot) };
         if original_address == 0 {
             return Err(InitError::MissingFunction(String::from("HudKeyEvent")));
@@ -241,7 +246,8 @@ impl EngineApi {
     fn resolve_original_hud_redraw_function(
         base_addresses: &BaseAddresses,
     ) -> Result<HudRedrawFunction, InitError> {
-        let slot = (base_addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
+        let slot = (base_addresses.hw + derive_from_cl_funcs(HUD_REDRAW_SLOT_OFFSET)) as *mut usize;
+        eprintln!("hud redraw slot: {:#x}", slot as usize);
         let original_address = unsafe { std::ptr::read(slot) };
         if original_address == 0 {
             return Err(InitError::MissingFunction(String::from("HudRedraw")));
@@ -257,7 +263,8 @@ impl EngineApi {
     /// no other thread reads or writes the callback slot. The engine module
     /// and hook library must stay loaded for the remaining process lifetime.
     pub unsafe fn install_hud_redraw_function(&self, hud_redraw_hooked: HudRedrawFunction) {
-        let slot = (self.base_addresses.hw + HUD_VID_REDRAW_SLOT_OFFSET) as *mut usize;
+        let slot =
+            (self.base_addresses.hw + derive_from_cl_funcs(HUD_REDRAW_SLOT_OFFSET)) as *mut usize;
         // SAFETY: caller guarantees exclusive access to the validated writable slot.
         unsafe {
             std::ptr::write(slot, hud_redraw_hooked as *const () as usize);
@@ -271,7 +278,8 @@ impl EngineApi {
     pub unsafe fn install_hud_key_event_function(&self, hud_key_event_hooked: HudKeyEventFunction) {
         eprintln!("before installing original key event function");
 
-        let slot = (self.base_addresses.hw + HUD_KEY_EVENT_SLOT_OFFSET) as *mut usize;
+        let slot = (self.base_addresses.hw + derive_from_cl_funcs(HUD_KEY_EVENT_SLOT_OFFSET))
+            as *mut usize;
         // SAFETY: caller guarantees exclusive access to the validated writable slot.
         unsafe {
             std::ptr::write(slot, hud_key_event_hooked as *const () as usize);
@@ -316,9 +324,9 @@ impl EngineApi {
     fn resolve_screen_info_function(
         base_addresses: &BaseAddresses,
     ) -> Result<GetScreenInfoFunction, InitError> {
-        let get_screen_info_slot =
-            (base_addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_SCREEN_INFO_FUNCTION_OFFSET)
-                as *const *const c_void;
+        let get_screen_info_slot = (base_addresses.hw
+            + derive_from_g_eng_funcs(GET_SCREEN_INFO_FUNCTION_OFFSET))
+            as *const *const c_void;
 
         let get_screen_info_ptr = unsafe { std::ptr::read(get_screen_info_slot) };
         if get_screen_info_ptr.is_null() {
@@ -335,8 +343,8 @@ impl EngineApi {
         base_addresses: &BaseAddresses,
     ) -> Result<FillRGBAFunction, InitError> {
         let fill_rgba_address_slot = (base_addresses.hw
-            + GENGFUNCS_STRUCT_OFFSET
-            + FILL_RGBA_FUNCTION_OFFSET) as *const usize;
+            + derive_from_g_eng_funcs(FILL_RGBA_FUNCTION_OFFSET))
+            as *const usize;
 
         let fill_rgba_address = unsafe { std::ptr::read(fill_rgba_address_slot) as *const usize };
 
@@ -353,8 +361,8 @@ impl EngineApi {
         base_addresses: &BaseAddresses,
     ) -> Result<WorldToScreenFunction, InitError> {
         let p_tri_api_address = (base_addresses.hw
-            + GENGFUNCS_STRUCT_OFFSET
-            + P_TRI_API_STRUCT_OFFSET) as *const *const c_void;
+            + derive_from_g_eng_funcs(P_TRI_API_STRUCT_OFFSET))
+            as *const *const c_void;
         let p_tri_api = unsafe { std::ptr::read(p_tri_api_address) };
 
         if p_tri_api.is_null() {
@@ -410,9 +418,9 @@ impl EngineApi {
     fn resolve_max_clients_function(
         base_addresses: &BaseAddresses,
     ) -> Result<GetMaxClientsFunction, InitError> {
-        let get_max_clients_slot =
-            (base_addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_MAX_CLIENTS_FUNCTION_OFFSET)
-                as *const *const c_void;
+        let get_max_clients_slot = (base_addresses.hw
+            + derive_from_g_eng_funcs(GET_MAX_CLIENTS_FUNCTION_OFFSET))
+            as *const *const c_void;
 
         let get_max_clients_ptr = unsafe { std::ptr::read(get_max_clients_slot) };
         if get_max_clients_ptr.is_null() {
@@ -427,9 +435,9 @@ impl EngineApi {
     fn resolve_entity_by_index_function(
         base_addresses: &BaseAddresses,
     ) -> Result<GetEntityByIndexFunction, InitError> {
-        let get_entity_by_index_slot =
-            (base_addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_ENTITY_BY_INDEX_FUNCTION_OFFSET)
-                as *const *const c_void;
+        let get_entity_by_index_slot = (base_addresses.hw
+            + derive_from_g_eng_funcs(GET_ENTITY_BY_INDEX_FUNCTION_OFFSET))
+            as *const *const c_void;
 
         let get_entity_index_ptr = unsafe { std::ptr::read(get_entity_by_index_slot) };
         if get_entity_index_ptr.is_null() {
@@ -446,9 +454,9 @@ impl EngineApi {
     fn resolve_local_player_function(
         base_addresses: &BaseAddresses,
     ) -> Result<GetLocalPlayerFunction, InitError> {
-        let get_local_player_slot =
-            (base_addresses.hw + GENGFUNCS_STRUCT_OFFSET + GET_LOCAL_PLAYER_FUNCTION_OFFSET)
-                as *const *const c_void;
+        let get_local_player_slot = (base_addresses.hw
+            + derive_from_g_eng_funcs(GET_LOCAL_PLAYER_FUNCTION_OFFSET))
+            as *const *const c_void;
 
         let get_local_player_ptr = unsafe { std::ptr::read(get_local_player_slot) };
         if get_local_player_ptr.is_null() {
@@ -527,9 +535,10 @@ impl EngineApi {
             }
         };
 
-        eprintln!("client base address: {:#x}", client_address);
-
-        let base_addresses = BaseAddresses { hw: hw_address, client: client_address };
+        let base_addresses = BaseAddresses {
+            hw: hw_address,
+            client: client_address,
+        };
 
         Ok(base_addresses)
     }
@@ -587,4 +596,12 @@ mod tests {
             Err(ScreenInfoError::InvalidDimensions { .. })
         ));
     }
+}
+
+fn derive_from_g_eng_funcs(offset: usize) -> usize {
+    return GENGFUNCS_STRUCT_OFFSET + offset;
+}
+
+fn derive_from_cl_funcs(offset: usize) -> usize {
+    return CL_FUNCS_STRUCT_OFFSET + offset;
 }
